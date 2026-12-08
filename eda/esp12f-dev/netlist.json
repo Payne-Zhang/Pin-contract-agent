@@ -1,0 +1,482 @@
+{
+  "schema": "pincontract.netlist/1",
+  "_source": "PCA-ESP12F-DEV.eprj3 / Schematic1 官方 netlist.js 导出",
+  "devices": [
+    {
+      "ref": "U1",
+      "part": "ESP-12F",
+      "package": "ESP12F_22P"
+    },
+    {
+      "ref": "R1",
+      "part": "RES_0603",
+      "package": "R0603"
+    },
+    {
+      "ref": "R2",
+      "part": "RES_0603",
+      "package": "R0603"
+    },
+    {
+      "ref": "R3",
+      "part": "RES_0603",
+      "package": "R0603"
+    },
+    {
+      "ref": "R4",
+      "part": "RES_0603",
+      "package": "R0603"
+    },
+    {
+      "ref": "R5",
+      "part": "RES_0603",
+      "package": "R0603"
+    },
+    {
+      "ref": "C1",
+      "part": "CAP_0402",
+      "package": "C0603"
+    },
+    {
+      "ref": "C2",
+      "part": "CAP_0402",
+      "package": "C0603"
+    },
+    {
+      "ref": "C3",
+      "part": "CAP_0402",
+      "package": "C0603"
+    },
+    {
+      "ref": "SW1",
+      "part": "SW_PUSH",
+      "package": "SW_PUSH"
+    },
+    {
+      "ref": "SW2",
+      "part": "SW_PUSH",
+      "package": "SW_PUSH"
+    },
+    {
+      "ref": "R6",
+      "part": "RES_0603",
+      "package": "R0603"
+    },
+    {
+      "ref": "D1",
+      "part": "LED_0603",
+      "package": "LED0603"
+    },
+    {
+      "ref": "J1",
+      "part": "HDR4",
+      "package": "HDR4"
+    },
+    {
+      "ref": "J2",
+      "part": "HDR7",
+      "package": "HDR7"
+    }
+  ],
+  "pins": [
+    {
+      "ref": "U1",
+      "package": "ESP12F_22P",
+      "number": 1,
+      "name": "RST",
+      "net": "RST"
+    },
+    {
+      "ref": "U1",
+      "package": "ESP12F_22P",
+      "number": 2,
+      "name": "ADC",
+      "net": "ADC"
+    },
+    {
+      "ref": "U1",
+      "package": "ESP12F_22P",
+      "number": 3,
+      "name": "EN",
+      "net": "EN"
+    },
+    {
+      "ref": "U1",
+      "package": "ESP12F_22P",
+      "number": 4,
+      "name": "4",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "ESP12F_22P",
+      "number": 5,
+      "name": "GPIO14",
+      "net": "GPIO14"
+    },
+    {
+      "ref": "U1",
+      "package": "ESP12F_22P",
+      "number": 6,
+      "name": "GPIO12",
+      "net": "GPIO12"
+    },
+    {
+      "ref": "U1",
+      "package": "ESP12F_22P",
+      "number": 7,
+      "name": "GPIO13",
+      "net": "GPIO13"
+    },
+    {
+      "ref": "U1",
+      "package": "ESP12F_22P",
+      "number": 8,
+      "name": "VDD_3V3",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "U1",
+      "package": "ESP12F_22P",
+      "number": 9,
+      "name": "9",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "ESP12F_22P",
+      "number": 10,
+      "name": "10",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "ESP12F_22P",
+      "number": 11,
+      "name": "11",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "ESP12F_22P",
+      "number": 12,
+      "name": "12",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "ESP12F_22P",
+      "number": 13,
+      "name": "13",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "ESP12F_22P",
+      "number": 14,
+      "name": "14",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "ESP12F_22P",
+      "number": 15,
+      "name": "GND",
+      "net": "GND"
+    },
+    {
+      "ref": "U1",
+      "package": "ESP12F_22P",
+      "number": 16,
+      "name": "GPIO15",
+      "net": "GPIO15"
+    },
+    {
+      "ref": "U1",
+      "package": "ESP12F_22P",
+      "number": 17,
+      "name": "GPIO2",
+      "net": "GPIO2"
+    },
+    {
+      "ref": "U1",
+      "package": "ESP12F_22P",
+      "number": 18,
+      "name": "GPIO0",
+      "net": "GPIO0"
+    },
+    {
+      "ref": "U1",
+      "package": "ESP12F_22P",
+      "number": 19,
+      "name": "GPIO4",
+      "net": "GPIO4"
+    },
+    {
+      "ref": "U1",
+      "package": "ESP12F_22P",
+      "number": 20,
+      "name": "GPIO5",
+      "net": "GPIO5"
+    },
+    {
+      "ref": "U1",
+      "package": "ESP12F_22P",
+      "number": 21,
+      "name": "RXD0",
+      "net": "RXD0"
+    },
+    {
+      "ref": "U1",
+      "package": "ESP12F_22P",
+      "number": 22,
+      "name": "TXD0",
+      "net": "TXD0"
+    },
+    {
+      "ref": "R1",
+      "package": "R0603",
+      "number": 1,
+      "name": "1",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "R1",
+      "package": "R0603",
+      "number": 2,
+      "name": "2",
+      "net": "GPIO0"
+    },
+    {
+      "ref": "R2",
+      "package": "R0603",
+      "number": 1,
+      "name": "1",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "R2",
+      "package": "R0603",
+      "number": 2,
+      "name": "2",
+      "net": "GPIO2"
+    },
+    {
+      "ref": "R3",
+      "package": "R0603",
+      "number": 1,
+      "name": "1",
+      "net": "GND"
+    },
+    {
+      "ref": "R3",
+      "package": "R0603",
+      "number": 2,
+      "name": "2",
+      "net": "GPIO15"
+    },
+    {
+      "ref": "R4",
+      "package": "R0603",
+      "number": 1,
+      "name": "1",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "R4",
+      "package": "R0603",
+      "number": 2,
+      "name": "2",
+      "net": "EN"
+    },
+    {
+      "ref": "R5",
+      "package": "R0603",
+      "number": 1,
+      "name": "1",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "R5",
+      "package": "R0603",
+      "number": 2,
+      "name": "2",
+      "net": "RST"
+    },
+    {
+      "ref": "C1",
+      "package": "C0603",
+      "number": 1,
+      "name": "1",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "C1",
+      "package": "C0603",
+      "number": 2,
+      "name": "2",
+      "net": "GND"
+    },
+    {
+      "ref": "C2",
+      "package": "C0603",
+      "number": 1,
+      "name": "1",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "C2",
+      "package": "C0603",
+      "number": 2,
+      "name": "2",
+      "net": "GND"
+    },
+    {
+      "ref": "C3",
+      "package": "C0603",
+      "number": 1,
+      "name": "1",
+      "net": "EN"
+    },
+    {
+      "ref": "C3",
+      "package": "C0603",
+      "number": 2,
+      "name": "2",
+      "net": "GND"
+    },
+    {
+      "ref": "SW1",
+      "package": "SW_PUSH",
+      "number": 1,
+      "name": "1",
+      "net": "GPIO0"
+    },
+    {
+      "ref": "SW1",
+      "package": "SW_PUSH",
+      "number": 2,
+      "name": "2",
+      "net": "GND"
+    },
+    {
+      "ref": "SW2",
+      "package": "SW_PUSH",
+      "number": 1,
+      "name": "1",
+      "net": "RST"
+    },
+    {
+      "ref": "SW2",
+      "package": "SW_PUSH",
+      "number": 2,
+      "name": "2",
+      "net": "GND"
+    },
+    {
+      "ref": "R6",
+      "package": "R0603",
+      "number": 1,
+      "name": "1",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "R6",
+      "package": "R0603",
+      "number": 2,
+      "name": "2",
+      "net": "LED_A"
+    },
+    {
+      "ref": "D1",
+      "package": "LED0603",
+      "number": 1,
+      "name": "A",
+      "net": "LED_A"
+    },
+    {
+      "ref": "D1",
+      "package": "LED0603",
+      "number": 2,
+      "name": "K",
+      "net": "GPIO2"
+    },
+    {
+      "ref": "J1",
+      "package": "HDR4",
+      "number": 1,
+      "name": "VDD_3V3",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "J1",
+      "package": "HDR4",
+      "number": 2,
+      "name": "GND",
+      "net": "GND"
+    },
+    {
+      "ref": "J1",
+      "package": "HDR4",
+      "number": 3,
+      "name": "TXD0",
+      "net": "TXD0"
+    },
+    {
+      "ref": "J1",
+      "package": "HDR4",
+      "number": 4,
+      "name": "RXD0",
+      "net": "RXD0"
+    },
+    {
+      "ref": "J2",
+      "package": "HDR7",
+      "number": 1,
+      "name": "GPIO14",
+      "net": "GPIO14"
+    },
+    {
+      "ref": "J2",
+      "package": "HDR7",
+      "number": 2,
+      "name": "GPIO12",
+      "net": "GPIO12"
+    },
+    {
+      "ref": "J2",
+      "package": "HDR7",
+      "number": 3,
+      "name": "GPIO13",
+      "net": "GPIO13"
+    },
+    {
+      "ref": "J2",
+      "package": "HDR7",
+      "number": 4,
+      "name": "GPIO4",
+      "net": "GPIO4"
+    },
+    {
+      "ref": "J2",
+      "package": "HDR7",
+      "number": 5,
+      "name": "GPIO5",
+      "net": "GPIO5"
+    },
+    {
+      "ref": "J2",
+      "package": "HDR7",
+      "number": 6,
+      "name": "ADC",
+      "net": "ADC"
+    },
+    {
+      "ref": "J2",
+      "package": "HDR7",
+      "number": 7,
+      "name": "GND",
+      "net": "GND"
+    }
+  ]
+}

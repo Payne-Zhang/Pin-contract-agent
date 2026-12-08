@@ -1,0 +1,674 @@
+{
+  "schema": "pincontract.netlist/1",
+  "_note": "示例板 —— 故意埋入 4 类缺陷（D1 电平域 / D2 调试口占用 / D3 缺上拉 / D4 复用不支持），用于验证校验器的有效性",
+  "devices": [
+    {
+      "ref": "U1",
+      "part": "STM32F103C8T6",
+      "package": "LQFP48"
+    },
+    {
+      "ref": "U2",
+      "part": "AT24C02",
+      "package": "SOP8"
+    },
+    {
+      "ref": "U3",
+      "part": "AM26C31",
+      "package": "SOP16"
+    },
+    {
+      "ref": "U4",
+      "part": "AMS1117_3V3",
+      "package": "SOT223"
+    },
+    {
+      "ref": "D1",
+      "part": "LED_0402",
+      "package": "0402"
+    },
+    {
+      "ref": "R1",
+      "part": "RES_0603",
+      "package": "0603"
+    },
+    {
+      "ref": "R2",
+      "part": "RES_0603",
+      "package": "0603"
+    },
+    {
+      "ref": "R3",
+      "part": "RES_0603",
+      "package": "0603"
+    },
+    {
+      "ref": "C1",
+      "part": "CAP_0402",
+      "package": "0402"
+    },
+    {
+      "ref": "Y1",
+      "part": "XTAL_8M",
+      "package": "0402"
+    }
+  ],
+  "pins": [
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 1,
+      "name": "VBAT",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 2,
+      "name": "PC13",
+      "net": "LED_STAT"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 3,
+      "name": "PC14",
+      "net": "OSC32_IN"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 4,
+      "name": "PC15",
+      "net": "OSC32_OUT"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 5,
+      "name": "PD0",
+      "net": "OSC_IN"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 6,
+      "name": "PD1",
+      "net": "OSC_OUT"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 7,
+      "name": "NRST",
+      "net": "NRST"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 8,
+      "name": "VSSA",
+      "net": "GND"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 9,
+      "name": "VDDA",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 10,
+      "name": "PA0",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 11,
+      "name": "PA1",
+      "net": "LINE_RX"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 12,
+      "name": "PA2",
+      "net": "USART2_TX"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 13,
+      "name": "PA3",
+      "net": "USART2_RX"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 14,
+      "name": "PA4",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 15,
+      "name": "PA5",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 16,
+      "name": "PA6",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 17,
+      "name": "PA7",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 18,
+      "name": "PB0",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 19,
+      "name": "PB1",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 20,
+      "name": "PB2",
+      "net": "BOOT1"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 21,
+      "name": "PB10",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 22,
+      "name": "PB11",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 23,
+      "name": "VSS_1",
+      "net": "GND"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 24,
+      "name": "VDD_1",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 25,
+      "name": "PB12",
+      "net": "SPI2_CS"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 26,
+      "name": "PB13",
+      "net": "SPI2_SCK"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 27,
+      "name": "PB14",
+      "net": "I2C1_SCL"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 28,
+      "name": "PB15",
+      "net": "I2C1_SDA"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 29,
+      "name": "PA8",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 30,
+      "name": "PA9",
+      "net": "UART1_TX"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 31,
+      "name": "PA10",
+      "net": "UART1_RX"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 32,
+      "name": "PA11",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 33,
+      "name": "PA12",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 34,
+      "name": "PA13",
+      "net": "SPARE_IO1"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 35,
+      "name": "VSS_2",
+      "net": "GND"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 36,
+      "name": "VDD_2",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 37,
+      "name": "PA14",
+      "net": "SPARE_IO2"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 38,
+      "name": "PA15",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 39,
+      "name": "PB3",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 40,
+      "name": "PB4",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 41,
+      "name": "PB5",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 42,
+      "name": "PB6",
+      "net": "I2C1_SCL"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 43,
+      "name": "PB7",
+      "net": "I2C1_SDA"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 44,
+      "name": "BOOT0",
+      "net": "BOOT0"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 45,
+      "name": "PB8",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 46,
+      "name": "PB9",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 47,
+      "name": "VSS_3",
+      "net": "GND"
+    },
+    {
+      "ref": "U1",
+      "package": "LQFP48",
+      "number": 48,
+      "name": "VDD_3",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "U2",
+      "package": "SOP8",
+      "number": 1,
+      "name": "A0",
+      "net": "GND"
+    },
+    {
+      "ref": "U2",
+      "package": "SOP8",
+      "number": 2,
+      "name": "A1",
+      "net": "GND"
+    },
+    {
+      "ref": "U2",
+      "package": "SOP8",
+      "number": 3,
+      "name": "A2",
+      "net": "GND"
+    },
+    {
+      "ref": "U2",
+      "package": "SOP8",
+      "number": 4,
+      "name": "GND",
+      "net": "GND"
+    },
+    {
+      "ref": "U2",
+      "package": "SOP8",
+      "number": 5,
+      "name": "SDA",
+      "net": "I2C1_SDA"
+    },
+    {
+      "ref": "U2",
+      "package": "SOP8",
+      "number": 6,
+      "name": "SCL",
+      "net": "I2C1_SCL"
+    },
+    {
+      "ref": "U2",
+      "package": "SOP8",
+      "number": 7,
+      "name": "WP",
+      "net": "GND"
+    },
+    {
+      "ref": "U2",
+      "package": "SOP8",
+      "number": 8,
+      "name": "VCC",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "U3",
+      "package": "SOP16",
+      "number": 1,
+      "name": "1A",
+      "net": "LINE_TX"
+    },
+    {
+      "ref": "U3",
+      "package": "SOP16",
+      "number": 2,
+      "name": "1B",
+      "net": "LINE_TX_N"
+    },
+    {
+      "ref": "U3",
+      "package": "SOP16",
+      "number": 3,
+      "name": "1Y",
+      "net": "RS485_A"
+    },
+    {
+      "ref": "U3",
+      "package": "SOP16",
+      "number": 4,
+      "name": "G",
+      "net": "GND"
+    },
+    {
+      "ref": "U3",
+      "package": "SOP16",
+      "number": 5,
+      "name": "2Y",
+      "net": "RS485_B"
+    },
+    {
+      "ref": "U3",
+      "package": "SOP16",
+      "number": 6,
+      "name": "2B",
+      "net": "LINE_RX_N"
+    },
+    {
+      "ref": "U3",
+      "package": "SOP16",
+      "number": 7,
+      "name": "2A",
+      "net": "LINE_RX"
+    },
+    {
+      "ref": "U3",
+      "package": "SOP16",
+      "number": 8,
+      "name": "GND",
+      "net": "GND"
+    },
+    {
+      "ref": "U3",
+      "package": "SOP16",
+      "number": 9,
+      "name": "3A",
+      "net": "PWM_IN1"
+    },
+    {
+      "ref": "U3",
+      "package": "SOP16",
+      "number": 10,
+      "name": "3B",
+      "net": "PWM_IN2"
+    },
+    {
+      "ref": "U3",
+      "package": "SOP16",
+      "number": 11,
+      "name": "3Y",
+      "net": "ENC_A"
+    },
+    {
+      "ref": "U3",
+      "package": "SOP16",
+      "number": 12,
+      "name": "VCC_1",
+      "net": "VCC_5V"
+    },
+    {
+      "ref": "U3",
+      "package": "SOP16",
+      "number": 13,
+      "name": "4Y",
+      "net": "ENC_B"
+    },
+    {
+      "ref": "U3",
+      "package": "SOP16",
+      "number": 14,
+      "name": "4B",
+      "net": "ENC_B_N"
+    },
+    {
+      "ref": "U3",
+      "package": "SOP16",
+      "number": 15,
+      "name": "4A",
+      "net": "ENC_B_IN"
+    },
+    {
+      "ref": "U3",
+      "package": "SOP16",
+      "number": 16,
+      "name": "VCC_2",
+      "net": "VCC_5V"
+    },
+    {
+      "ref": "U4",
+      "package": "SOT223",
+      "number": 1,
+      "name": "GND",
+      "net": "GND"
+    },
+    {
+      "ref": "U4",
+      "package": "SOT223",
+      "number": 2,
+      "name": "VOUT",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "U4",
+      "package": "SOT223",
+      "number": 3,
+      "name": "VIN",
+      "net": "VCC_5V"
+    },
+    {
+      "ref": "U4",
+      "package": "SOT223",
+      "number": 4,
+      "name": "TAB",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "D1",
+      "package": "0402",
+      "number": 1,
+      "name": "A",
+      "net": "LED_STAT"
+    },
+    {
+      "ref": "D1",
+      "package": "0402",
+      "number": 2,
+      "name": "K",
+      "net": "GND"
+    },
+    {
+      "ref": "R1",
+      "package": "0603",
+      "number": 1,
+      "name": "1",
+      "net": "SPI2_CS"
+    },
+    {
+      "ref": "R1",
+      "package": "0603",
+      "number": 2,
+      "name": "2",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "R2",
+      "package": "0603",
+      "number": 1,
+      "name": "1",
+      "net": "UART1_TX"
+    },
+    {
+      "ref": "R2",
+      "package": "0603",
+      "number": 2,
+      "name": "2",
+      "net": "U3_3A_IN"
+    },
+    {
+      "ref": "R3",
+      "package": "0603",
+      "number": 1,
+      "name": "1",
+      "net": "LED_STAT"
+    },
+    {
+      "ref": "R3",
+      "package": "0603",
+      "number": 2,
+      "name": "2",
+      "net": "GND"
+    },
+    {
+      "ref": "C1",
+      "package": "0402",
+      "number": 1,
+      "name": "1",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "C1",
+      "package": "0402",
+      "number": 2,
+      "name": "2",
+      "net": "GND"
+    },
+    {
+      "ref": "Y1",
+      "package": "0402",
+      "number": 1,
+      "name": "1",
+      "net": "OSC_IN"
+    },
+    {
+      "ref": "Y1",
+      "package": "0402",
+      "number": 2,
+      "name": "2",
+      "net": "OSC_OUT"
+    }
+  ]
+}

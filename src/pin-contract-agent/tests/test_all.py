@@ -1,0 +1,708 @@
+"""可运行测试案例 —— 赛事要求「至少 3 个写明安装步骤/运行命令/预期结果」。
+
+覆盖三条最关键的断言：
+  T1 校验器能抓到埋入的缺陷（有效性）
+  T2 校验器对正确设计零误报（可信度）
+  T3 比对器能识别不一致，不把沉默当通过（闭环可靠性）
+
+运行：
+    python -m pytest tests/ -v
+或不用 pytest：
+    python tests/test_all.py
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from pincontract.compare import (  # noqa: E402
+    Observation,
+    compare,
+    parse_serial_log,
+    summarize,
+)
+from pincontract.advice import collect_context, generate_advice  # noqa: E402
+from pincontract.aiwork import (  # noqa: E402
+    collect_pin_table,
+    generate_jenkins,
+    generate_tests,
+    review_pins,
+)
+from pincontract.wiki import build_wiki, context_for_ai, scan_tree  # noqa: E402
+from pincontract.apihub import (  # noqa: E402
+    AllProvidersFailed,
+    ChatResult,
+    chat,
+    mask_key,
+)
+from pincontract.contract import build_contract  # noqa: E402
+from pincontract.extract import (  # noqa: E402
+    ExtractError,
+    build_frozen,
+    load_eprj3,
+    load_intermediate,
+    selfcheck,
+)
+from pincontract.firmware import build_expected  # noqa: E402
+from pincontract.knowledge import KnowledgeBase  # noqa: E402
+from pincontract.model import ERROR  # noqa: E402
+from pincontract.rules import coverage, run_all  # noqa: E402
+
+LIB = ROOT / "data" / "device_library.json"
+AF = ROOT / "data" / "mcu_af_table.json"
+SAMPLES = ROOT / "data" / "samples"
+
+
+def _kb() -> KnowledgeBase:
+    return KnowledgeBase.load(LIB, AF)
+
+
+def _board(name: str):
+    raw = load_intermediate(SAMPLES / name)
+    parts = {d["ref"]: d["part"] for d in raw["devices"]}
+    return build_frozen(raw, name, device_parts=parts)
+
+
+# ---------------------------------------------------------------- T1
+
+
+def test_defective_board_is_caught() -> None:
+    """T1：有缺陷的板子必须被抓出来，且命中的是预期的那几条。"""
+    nl = _board("sample_board_netlist.json")
+    issues = run_all(nl, _kb())
+    errs = [i for i in issues if i.severity == ERROR]
+
+    rules_hit = {i.rule for i in errs}
+    assert "R1.abs_max" in rules_hit, "未抓到电平域冲突（5V 灌进 3.3V 脚）"
+    assert "R2.debug_pin" in rules_hit, "未抓到 SWD 调试口被占用"
+    assert "R3.missing_pullup" in rules_hit, "未抓到 I2C 缺上拉"
+    assert "R2.af_unsupported" in rules_hit, "未抓到复用功能不支持"
+
+    locations = {i.location for i in errs}
+    assert any("U1.11" in x for x in locations), "应报 PA1 电平域冲突"
+    assert any("U1.34" in x for x in locations), "应报 PA13 (SWDIO) 被占"
+    assert any("U1.37" in x for x in locations), "应报 PA14 (SWCLK) 被占"
+
+    print(f"  T1 通过：缺陷板命中 {len(errs)} 条 ERROR，覆盖 4 类规则")
+
+
+# ---------------------------------------------------------------- T2
+
+
+def test_fixed_board_has_no_false_alarm() -> None:
+    """T2：修好的板子必须零 ERROR —— 否则校验器只会制造噪音。"""
+    nl = _board("fixed_board_netlist.json")
+    issues = run_all(nl, _kb())
+    errs = [i for i in issues if i.severity == ERROR]
+
+    assert not errs, "修复版仍有 ERROR（假告警）：\n" + "\n".join(
+        f"  {i.rule} {i.location} {i.message}" for i in errs
+    )
+    print("  T2 通过：修复版零 ERROR，无假告警")
+
+
+def test_selfcheck_catches_missing_pin() -> None:
+    """T2 补充：完整性自检必须能发现「解析漏脚」。"""
+    nl = _board("sample_board_netlist.json")
+    kb = _kb()
+
+    # 正常应通过
+    assert not selfcheck(nl, kb.packages)
+
+    # 人为删掉一个引脚，模拟解析漏脚
+    nl.pins = [p for p in nl.pins if not (p.ref == "U1" and p.number == 5)]
+    problems = selfcheck(nl, kb.packages)
+    assert any("U1" in p and "脚" in p for p in problems), (
+        "删掉一个引脚后自检应报错，实际：" + str(problems)
+    )
+    print("  T2b 通过：漏脚被自检抓到")
+
+
+# ---------------------------------------------------------------- T3
+
+
+def test_compare_detects_mismatch() -> None:
+    """T3：比对器必须抓到不一致，且把「没上报」判为失败而非通过。"""
+    contract = build_contract(_board("sample_board_netlist.json"), _kb())
+    expected = build_expected(contract)
+    ids = [c["id"] for c in expected["cases"]]
+    assert len(ids) >= 5, "测试用例太少，无法有效比对"
+
+    # 场景 A：全部通过
+    obs_ok = [Observation(id=i, verdict="PASS") for i in ids]
+    rows = compare(expected, obs_ok)
+    assert summarize(rows)["bad"] == 0
+
+    # 场景 B：一个失败
+    obs_bad = [Observation(id=i, verdict=("FAIL" if i == ids[0] else "PASS")) for i in ids]
+    rows = compare(expected, obs_bad)
+    assert summarize(rows)["FAIL"] == 1, "应报 1 条 FAIL"
+
+    # 场景 C：一项没上报 —— 沉默不等于通过
+    obs_missing = [Observation(id=i, verdict="PASS") for i in ids[1:]]
+    rows = compare(expected, obs_missing)
+    s = summarize(rows)
+    assert s["MISSING"] == 1, f"缺失项应计为 MISSING，实际 {s}"
+
+    # 场景 D：板子报了契约外的项 —— 固件与契约不同步
+    obs_extra = [Observation(id=i, verdict="PASS") for i in ids] + [
+        Observation(id="U9.99", verdict="PASS")
+    ]
+    rows = compare(expected, obs_extra)
+    assert summarize(rows)["EXTRA"] == 1, "契约外上报应计为 EXTRA"
+
+    print("  T3 通过：FAIL / MISSING / EXTRA 三种不一致都能识别")
+
+
+def test_parse_serial_log_tolerates_noise() -> None:
+    """T3 补充：串口日志必然混有启动打印，解析不能因此崩掉。"""
+    text = "\n".join(
+        [
+            "boot ok",
+            "{\"event\":\"begin\",\"count\":2}",
+            "{\"id\":\"U1.2\",\"verdict\":\"PASS\",\"detail\":\"toggle ok\"}",
+            "garbage line ###",
+            "{\"id\":\"U1.25\",\"verdict\":\"FAIL\",\"detail\":\"no effect\"}",
+            "{\"event\":\"end\",\"pass\":1,\"fail\":1}",
+        ]
+    )
+    obs = parse_serial_log(text)
+    assert len(obs) == 2, f"应只提取 2 条设备上报，实际 {len(obs)}"
+    assert obs[1].verdict == "FAIL"
+    print("  T3b 通过：串口噪声被正确容忍")
+
+
+# ---------------------------------------------------------------- T4 端到端
+
+
+def test_end_to_end_with_generated_firmware() -> None:
+    """T4：把生成的固件真编译、真跑、真比对 —— 证明不是纸面流程。"""
+    import shutil
+
+    gcc = shutil.which("gcc")
+    if not gcc:
+        print("  T4 跳过：本机没有 gcc（CI 里应安装 gcc 后重跑）")
+        return
+
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        env = dict(
+            PYTHONPATH=str(ROOT),
+        )
+        gen = td / "gen"
+        rc = subprocess.run(
+            [
+                sys.executable, "-m", "pincontract.cli", "freeze",
+                "--input", str(SAMPLES / "sample_board_netlist.json"),
+                "--sign", "test", "--out", str(td / "frozen.json"),
+            ],
+            cwd=ROOT, env={**__import__("os").environ, **env},
+            capture_output=True, text=True,
+        )
+        assert rc.returncode == 0, rc.stdout + rc.stderr
+
+        for cmd in (
+            ["check", "--frozen", str(td / "frozen.json"), "--build", str(td / "b")],
+            ["contract", "--frozen", str(td / "frozen.json"), "--build", str(td / "b")],
+            ["firmware", "--build", str(td / "b"), "--out", str(gen)],
+        ):
+            r = subprocess.run(
+                [sys.executable, "-m", "pincontract.cli"] + cmd,
+                cwd=ROOT, env={**__import__("os").environ, **env},
+                capture_output=True, text=True,
+            )
+            # check 返回 1 是预期的（板上确实有缺陷）
+            if cmd[0] != "check":
+                assert r.returncode == 0, f"{cmd[0]} 失败:\n{r.stdout}\n{r.stderr}"
+
+        exe = td / "selftest"
+        r = subprocess.run(
+            [
+                gcc, "-std=c99", "-w",
+                "-I", str(gen), "-I", str(ROOT / "firmware" / "mock"),
+                str(gen / "board_pins.c"),
+                str(gen / "main_selftest.c"),
+                str(ROOT / "firmware" / "mock" / "hal_mock.c"),
+                "-o", str(exe),
+            ],
+            capture_output=True, text=True,
+        )
+        assert r.returncode == 0, f"生成的固件编译失败:\n{r.stderr}"
+
+        run = subprocess.run([str(exe)], capture_output=True, text=True)
+        assert '"event":"end"' in run.stdout, f"固件无结束标记:\n{run.stdout}"
+
+        log = td / "serial.log"
+        log.write_text(run.stdout, encoding="utf-8")
+        cmp = subprocess.run(
+            [
+                sys.executable, "-m", "pincontract.cli", "compare",
+                "--expected", str(gen / "expected.json"),
+                "--log", str(log), "--out", str(td / "rep"),
+            ],
+            cwd=ROOT, env={**__import__("os").environ, **env},
+            capture_output=True, text=True,
+        )
+        assert cmp.returncode == 0, f"比对未通过:\n{cmp.stdout}\n{cmp.stderr}"
+        assert "PASS" in cmp.stdout
+
+        print("  T4 通过：生成的固件编译→运行→比对，端到端闭环")
+
+
+# ---------------------------------------------------------------- T5-T8 v0.2
+
+
+def _official_enet_from_sample() -> dict:
+    """把示例板转成嘉立创 EDA 官方网表结构，用来测 .eprj3 入口。"""
+    raw = load_intermediate(SAMPLES / "sample_board_netlist.json")
+    out: dict = {}
+    for d in raw["devices"]:
+        pins = {
+            str(p["number"]): (p["net"] or "NC")
+            for p in raw["pins"]
+            if p["ref"] == d["ref"]
+        }
+        out[d["ref"]] = {
+            "props": {
+                "Designator": d["ref"],
+                "DeviceName": d["part"],
+                "Value": d["part"],
+                "Footprint": d["package"],
+            },
+            "pins": pins,
+        }
+    return out
+
+
+def test_eprj3_folder_with_official_enet() -> None:
+    """T5：真实 .eprj3 文件夹工程 + .enet 能走通，不是只认 zip。"""
+    raw = load_intermediate(SAMPLES / "sample_board_netlist.json")
+    enet = _official_enet_from_sample()
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td) / "Demo"
+        (root / "sch").mkdir(parents=True)
+        (root / "Demo.eprj3").write_text(
+            json.dumps({"version": "3.0", "name": "Demo"}), encoding="utf-8"
+        )
+        (root / "netlist.enet").write_text(
+            json.dumps(enet, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+
+        got = load_eprj3(root / "Demo.eprj3", AF)
+        assert len(got["pins"]) == len(raw["pins"]), (
+            f"官方网表抽取脚数不对: {len(got['pins'])} != {len(raw['pins'])}"
+        )
+        u1 = next(d for d in got["devices"] if d["ref"] == "U1")
+        assert u1["part"] == "STM32F103C8T6"
+        assert u1["package"] == "LQFP48"
+
+        pa9 = next(p for p in got["pins"] if p["ref"] == "U1" and p["number"] == 30)
+        assert pa9["name"] == "PA9", "应从 MCU 复用表补出物理脚号对应的引脚名"
+
+        parts = {d["ref"]: d["part"] for d in got["devices"]}
+        nl = build_frozen(got, "Demo.eprj3", device_parts=parts)
+        assert not selfcheck(nl, _kb().packages), "官方网表抽取结果应通过完整性自检"
+
+    print("  T5 通过：.eprj3 文件夹 + 官方 .enet 抽取成功")
+
+
+def test_eprj3_zip_with_enet() -> None:
+    """T6：zip 容器里的 .enet 也要能识别，兼容迁移数据。"""
+    enet = _official_enet_from_sample()
+    with tempfile.TemporaryDirectory() as td:
+        archive = Path(td) / "Demo.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("Demo/netlist.enet", json.dumps(enet, ensure_ascii=False))
+        got = load_eprj3(archive, AF)
+        assert len(got["pins"]) > 40, "zip 内 .enet 未被识别"
+    print("  T6 通过：zip 容器内 .enet 抽取成功")
+
+
+def test_eprj3_without_netlist_fails_loudly() -> None:
+    """T7：只有原理图没有导出网表时必须显式报错，不能静默返回空表。"""
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td) / "Demo"
+        (root / "sch").mkdir(parents=True)
+        (root / "Demo.eprj3").write_text("{}", encoding="utf-8")
+        (root / "sch" / "P1.esch2").write_text(
+            "\n".join(
+                [
+                    json.dumps({"type": "COMPONENT", "id": "ie1"}),
+                    json.dumps(
+                        {
+                            "type": "ATTR",
+                            "parentId": "ie1",
+                            "key": "Designator",
+                            "value": "U1",
+                        }
+                    ),
+                ]
+            ),
+            encoding="utf-8",
+        )
+        try:
+            load_eprj3(root / "Demo.eprj3")
+        except ExtractError as e:
+            msg = str(e)
+            assert ".enet" in msg and "原理图" in msg, msg
+        else:
+            raise AssertionError("缺少 .enet 时应抛 ExtractError，而不是返回空网表")
+    print("  T7 通过：无网表时显式报错，不静默产生空表")
+
+
+def test_coverage_gate_blocks_false_green() -> None:
+    """T8：知识库没覆盖到的脚不能算出绿灯 —— 覆盖率闸门要能熔断。"""
+    nl = _board("fixed_board_netlist.json")
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        frozen = td / "frozen.json"
+        nl.save(frozen)
+        data = json.loads(frozen.read_text(encoding="utf-8"))
+        for d in data["devices"]:
+            d["part"] = ""
+        frozen.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+        r = subprocess.run(
+            [
+                sys.executable, "-m", "pincontract.cli", "check",
+                "--frozen", str(frozen), "--build", str(td / "b"),
+                "--min-coverage", "0.99",
+            ],
+            cwd=ROOT,
+            env={**__import__("os").environ, "PYTHONPATH": str(ROOT)},
+            capture_output=True,
+            text=True,
+        )
+        assert r.returncode == 1, r.stdout + r.stderr
+        assert "R0.knowledge_coverage" in r.stdout, r.stdout
+    print("  T8 通过：覆盖率不足被判 ERROR，避免假绿灯")
+
+
+# ---------------------------------------------------------------- T9-T10 ESP8266
+
+
+def test_esp8266_fixed_board_has_no_false_alarm() -> None:
+    """T9：ESP8266 修复版零误报，且能生成可比对的自检表。"""
+    kb = _kb()
+    nl = _board("esp8266_fixed_netlist.json")
+    issues = run_all(nl, kb)
+    errs = [i for i in issues if i.severity == ERROR]
+    assert not errs, "ESP8266 修复版有假告警:\n" + "\n".join(
+        f"  {i.rule} {i.location} {i.message}" for i in errs
+    )
+
+    cov = __import__("pincontract.rules", fromlist=["coverage"]).coverage(nl, kb)
+    assert cov["known"] == cov["total"], f"知识库覆盖不完整: {cov}"
+
+    expected = build_expected(build_contract(nl, kb))
+    assert len(expected["cases"]) >= 3, "ESP8266 样例应至少生成 3 个自检项"
+    ids = {c["id"] for c in expected["cases"]}
+    assert "U1.16" in ids, "GPIO4 翻转应进入自检表"
+    assert "U1.6" in ids, "TOUT ADC 读取应进入自检表"
+    print("  T9 通过：ESP8266 修复版零 ERROR，覆盖率 100%，自检表可用")
+
+
+def test_esp8266_defect_board_is_caught() -> None:
+    """T10：ESP8266 缺陷版同时命中电平域和启动脚两类错误。"""
+    nl = _board("esp8266_defect_netlist.json")
+    errs = [i for i in run_all(nl, _kb()) if i.severity == ERROR]
+    rules_hit = {i.rule for i in errs}
+    assert "R1.abs_max" in rules_hit, "未抓到 TOUT 误接 5V"
+    assert "R2.debug_pin" in rules_hit, "未抓到启动脚 GPIO15 被当普通 IO"
+    assert len(errs) == 2, f"预期 2 条 ERROR，实际 {len(errs)}: {rules_hit}"
+    assert any("U1.13" in i.location for i in errs), "应定位到 GPIO15"
+    print("  T10 通过：ESP8266 缺陷版命中 2 条 ERROR（5V 误接 + 启动脚被占）")
+
+
+# ---------------------------------------------------------------- T11-T12 API / 边界
+
+
+def _fake_cfg() -> dict:
+    return {
+        "mode": "auto",
+        "selected": "second",
+        "request": {"timeout": 1, "max_tokens": 10, "temperature": 0},
+        "providers": [
+            {"name": "first", "base_url": "https://a.invalid", "api_key": "", "model": "m",
+             "enabled": True, "priority": 1},
+            {"name": "second", "base_url": "https://b.invalid", "api_key": "", "model": "m",
+             "enabled": True, "priority": 2},
+        ],
+    }
+
+
+def test_apihub_auto_fallback_and_single() -> None:
+    """T11：自动模式遇 429 切下一个；单选模式不 fallback；密钥不回显。"""
+    calls: list[str] = []
+
+    def fake_call(provider, messages, req_cfg):  # noqa: ANN001
+        calls.append(provider["name"])
+        if provider["name"] == "first":
+            raise urllib.error.HTTPError(
+                "https://a.invalid", 429, "rate limit", {}, None
+            )
+        return "下一个端点成功"
+
+    cfg = _fake_cfg()
+    with patch("pincontract.apihub._call_one", side_effect=fake_call):
+        result = chat([{"role": "user", "content": "hi"}], cfg=cfg)
+    assert result.text == "下一个端点成功"
+    assert result.provider == "second"
+    assert calls == ["first", "second"], f"自动切换顺序不对: {calls}"
+    assert result.attempts[0]["status"] == "fail"
+
+    cfg["mode"] = "single"
+    cfg["selected"] = "first"
+    calls.clear()
+    with patch("pincontract.apihub._call_one", side_effect=fake_call):
+        try:
+            chat([{"role": "user", "content": "hi"}], cfg=cfg)
+        except AllProvidersFailed:
+            pass
+        else:
+            raise AssertionError("单选模式下失败应抛出，不能偷偷切到别的端点")
+    assert calls == ["first"], "单选模式不应尝试第二个端点"
+
+    masked = mask_key("sk-1234567890abcdef")
+    assert "1234567890" not in masked and masked.startswith("sk-1"), masked
+    print("  T11 通过：auto 自动切换、single 不 fallback、密钥不回显")
+
+
+def test_advice_never_touches_truth() -> None:
+    """T12：LLM 建议只写报告，不改真值文件。"""
+    nl = _board("esp8266_fixed_netlist.json")
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        bdir = td / "b"
+        frozen = td / "frozen.json"
+        nl.save(frozen)
+        r = subprocess.run(
+            [
+                sys.executable, "-m", "pincontract.cli", "check",
+                "--frozen", str(frozen), "--build", str(bdir),
+            ],
+            cwd=ROOT,
+            env={**__import__("os").environ, "PYTHONPATH": str(ROOT)},
+            capture_output=True, text=True,
+        )
+        assert r.returncode == 0, r.stdout + r.stderr
+
+        issues_before = (bdir / "issues.json").read_bytes()
+        contract_before = (bdir / "frozen.json").read_bytes() if (bdir / "frozen.json").exists() else None
+        ctx = collect_context(bdir)
+        assert ctx["coverage"]["total"] == 42
+
+        fake = ChatResult(text="建议：先修电平域冲突", provider="mock", model="mock-model")
+        with patch("pincontract.advice.chat", return_value=fake):
+            out = generate_advice(bdir, td / "reports")
+
+        assert (td / "reports" / "agent_advice.md").is_file()
+        assert out["provider"] == "mock"
+        assert (bdir / "issues.json").read_bytes() == issues_before, "建议流程修改了 issues.json"
+        if contract_before is not None:
+            assert (bdir / "frozen.json").read_bytes() == contract_before
+    print("  T12 通过：LLM 只写建议报告，不修改真值文件")
+
+
+# ---------------------------------------------------------------- T13/T14 真实 EDA 工程
+
+
+def _find_eda_dir() -> Path:
+    """兼容两种目录布局：工作区 src/ 下，或交付包里与 pin-contract-agent 平级。"""
+    candidates = [
+        ROOT.parent.parent / "eda" / "esp12f-dev",  # io-test-agent/src/pin-contract-agent
+        ROOT.parent / "eda" / "esp12f-dev",          # 交付包解压后
+        ROOT / "eda" / "esp12f-dev",
+    ]
+    for c in candidates:
+        if (c / "netlist.json").is_file():
+            return c
+    return candidates[0]
+
+
+EDA = _find_eda_dir()
+
+
+def _eda_board(name: str):
+    raw = load_intermediate(EDA / name)
+    parts = {d["ref"]: d["part"] for d in raw["devices"]}
+    return build_frozen(raw, name, device_parts=parts)
+
+
+def test_real_eda_project_has_no_false_alarm() -> None:
+    """嘉立创 EDA 官方网表导出的 ESP-12F 工程，必须零误报。"""
+    if not (EDA / "netlist.json").is_file():
+        print("  T13 跳过：未找到 eda/esp12f-dev/netlist.json")
+        return
+    nl = _eda_board("netlist.json")
+    issues = run_all(nl, _kb())
+    errs = [i for i in issues if i.severity == ERROR]
+    assert not errs, "\n".join(f"{i.rule}: {i.message}" for i in errs)
+    cov = coverage(nl, _kb())
+    assert cov["unknown"] == 0, cov
+    print(f"  T13 通过：真实 EDA 工程零 ERROR，覆盖 {cov['known']}/{cov['total']}")
+
+
+def test_real_eda_project_adc_overvoltage_is_caught() -> None:
+    """同一工程只把 ADC 误接 3.3V，必须被 pin_abs_max 抓到。"""
+    if not (EDA / "netlist_defect.json").is_file():
+        print("  T14 跳过：未找到 eda/esp12f-dev/netlist_defect.json")
+        return
+    nl = _eda_board("netlist_defect.json")
+    issues = run_all(nl, _kb())
+    hits = [
+        i for i in issues
+        if i.rule == "R1.abs_max" and i.ref == "U1" and i.pin == 2
+    ]
+    assert hits, f"未命中 ADC 过压：{[i.rule for i in issues]}"
+    assert "1.0V" in hits[0].message, hits[0].message
+    print("  T14 通过：真实工程 ADC 误接 3.3V 被精确命中")
+
+
+# ---------------------------------------------------------------- T15-T18 AI 扩展工作流
+
+
+def test_wiki_generator_scans_source_tree() -> None:
+    """T15：源码树 wiki 用 AST 抽模块/函数，AI 上下文不为空，不写真值。"""
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td) / "wiki"
+        r = build_wiki([ROOT], out_dir=out)
+        assert r["module_count"] >= 10, f"扫到的模块太少: {r['module_count']}"
+        assert (out / "code_tree.md").is_file()
+        assert (out / "code_tree.json").is_file()
+        ctx = context_for_ai(out)
+        assert "def " in ctx and "class " in ctx, "wiki 里应有函数/类签名"
+        # 扫描不应产生真值文件
+        assert not (out / "issues.json").exists()
+    print(f"  T15 通过：wiki 扫描 {r['module_count']} 模块，AI 上下文非空")
+
+
+def test_ai_review_reads_eprj3_without_touching_truth() -> None:
+    """T16：需求1 —— AI 审查读 .eprj3（回退导出网表），只写草稿。"""
+    eda_dir = EDA
+    if not (eda_dir / "netlist.json").is_file():
+        print("  T16 跳过：无真实 EDA 网表")
+        return
+    prior = (eda_dir / "netlist.json").read_bytes()
+    fake = ChatResult(text="疑点：无明显问题\n以上为 AI 审查意见，非真值，需人工复核",
+                      provider="mock", model="mock-model")
+    with tempfile.TemporaryDirectory() as td:
+        with patch("pincontract.aiwork.chat", return_value=fake):
+            out = review_pins(eda_dir / "PCA-ESP12F-DEV.eprj3", AF, out_dir=Path(td))
+        draft = Path(out["report"])
+        assert draft.is_file() and draft.name.endswith(".draft.md")
+        assert out["table"]["pin_count"] > 0
+        assert "回退" in out["table"]["source"] or "enet" in out["table"]["source"].lower()
+    assert (eda_dir / "netlist.json").read_bytes() == prior, "审查流程修改了源网表"
+    print("  T16 通过：AI 审查读工程网表，只写 draft，不改源")
+
+
+def test_ai_generated_tests_are_guarded_and_draft_only() -> None:
+    """T17：需求2 —— AI 生成测试代码草稿；语法自检 + 真值写入守门 + 不覆盖真测试。"""
+    build_wiki([ROOT])
+    prior_test = (ROOT / "tests" / "test_all.py").read_bytes()
+
+    good = ChatResult(
+        text="```python\ndef test_dummy():\n    \"\"\"占位\"\"\"\n    assert True\n```",
+        provider="mock", model="mock-model",
+    )
+    with tempfile.TemporaryDirectory() as td:
+        with patch("pincontract.aiwork.chat", return_value=good):
+            out = generate_tests(out_dir=Path(td))
+        draft = Path(out["report"])
+        assert draft.is_file() and draft.name == "test_generated_draft.py"
+        import ast
+        ast.parse(draft.read_text(encoding="utf-8"))
+
+        # 守门：代码里出现真值文件名必须拒绝落盘
+        bad = ChatResult(text="```python\nopen('expected.json','w')\n```",
+                         provider="mock", model="mock-model")
+        with patch("pincontract.aiwork.chat", return_value=bad):
+            try:
+                generate_tests(out_dir=Path(td))
+                raise AssertionError("写入真值的代码竟被接受")
+            except ValueError:
+                pass
+    assert (ROOT / "tests" / "test_all.py").read_bytes() == prior_test, "AI 覆盖了真测试文件"
+    print("  T17 通过：AI 测试草稿语法自检、真值守门、不覆盖真测试")
+
+
+def test_ai_jenkinsfile_draft_preserves_gates() -> None:
+    """T18：需求4 —— AI 生成 Jenkinsfile 草稿必须保留 freeze/check，不覆盖现有。"""
+    current = (ROOT / "jenkins" / "Jenkinsfile").read_bytes()
+    weak = ChatResult(text="```groovy\npipeline { stages { stage('x') { steps { echo 'hi' } } } }```",
+                      provider="mock", model="mock-model")
+    with tempfile.TemporaryDirectory() as td:
+        with patch("pincontract.aiwork.chat", return_value=weak):
+            try:
+                generate_jenkins(out_dir=Path(td))
+                raise AssertionError("缺少 freeze/check 的流水线竟被接受")
+            except ValueError:
+                pass
+
+        good = ChatResult(
+            text="```groovy\npipeline {\n  stages {\n    stage('freeze') { steps { sh 'pca freeze' } }\n"
+                 "    stage('check') { steps { sh 'pca check' } }\n  }\n}\n```",
+            provider="mock", model="mock-model",
+        )
+        with patch("pincontract.aiwork.chat", return_value=good):
+            out = generate_jenkins(out_dir=Path(td))
+        assert (Path(out["report"])).is_file()
+    assert (ROOT / "jenkins" / "Jenkinsfile").read_bytes() == current, "AI 覆盖了现有 Jenkinsfile"
+    print("  T18 通过：Jenkinsfile 草稿保留校验 stage，不覆盖现有流水线")
+
+
+# ---------------------------------------------------------------- runner
+
+
+def main() -> int:
+    tests = [
+        test_defective_board_is_caught,
+        test_fixed_board_has_no_false_alarm,
+        test_selfcheck_catches_missing_pin,
+        test_compare_detects_mismatch,
+        test_parse_serial_log_tolerates_noise,
+        test_end_to_end_with_generated_firmware,
+        test_eprj3_folder_with_official_enet,
+        test_eprj3_zip_with_enet,
+        test_eprj3_without_netlist_fails_loudly,
+        test_coverage_gate_blocks_false_green,
+        test_esp8266_fixed_board_has_no_false_alarm,
+        test_esp8266_defect_board_is_caught,
+        test_apihub_auto_fallback_and_single,
+        test_advice_never_touches_truth,
+        test_real_eda_project_has_no_false_alarm,
+        test_real_eda_project_adc_overvoltage_is_caught,
+        test_wiki_generator_scans_source_tree,
+        test_ai_review_reads_eprj3_without_touching_truth,
+        test_ai_generated_tests_are_guarded_and_draft_only,
+        test_ai_jenkinsfile_draft_preserves_gates,
+    ]
+    failed = 0
+    print(f"运行 {len(tests)} 个测试案例\n")
+    for t in tests:
+        name = t.__name__
+        try:
+            t()
+        except AssertionError as e:
+            failed += 1
+            print(f"  ✗ {name}\n      {e}")
+        except Exception as e:  # noqa: BLE001
+            failed += 1
+            print(f"  ✗ {name} 异常: {type(e).__name__}: {e}")
+    print()
+    print(f"结果：{len(tests) - failed} / {len(tests)} 通过")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

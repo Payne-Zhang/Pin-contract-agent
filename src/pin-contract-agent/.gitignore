@@ -1,0 +1,24 @@
+# 生成产物
+build/
+reports/
+firmware/generated/
+*.exe
+*.o
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# 本地覆盖
+local/
+*.local.json

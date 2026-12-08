@@ -1,0 +1,62 @@
+{
+  "name": "PCA-ESP12F-DEV",
+  "owner_uuid": "befd42817ff2cf4b9765b58620061009",
+  "creator_uuid": "befd42817ff2cf4b9765b58620061009",
+  "created_at": "2026-12-08 22:39:50",
+  "updated_at": "2026-12-08 22:39:50",
+  "modifier_uuid": "befd42817ff2cf4b9765b58620061009",
+  "content": "",
+  "archive": false,
+  "cbb_project": 0,
+  "thumb": "",
+  "ticket": 1,
+  "g_ticket": 1,
+  "boards": [],
+  "block_symbol_attrs_groups": {},
+  "default_sheet": "",
+  "branch_uuid": "",
+  "pcb_count": 0,
+  "format": "folder",
+  "profile": {
+    "boards": {
+      "de69442f7039da70": {
+        "uuid": "de69442f7039da70",
+        "title": "Board1",
+        "zIndex": 1
+      }
+    },
+    "schematics": {
+      "9af03a096f7d6f5d": {
+        "uuid": "9af03a096f7d6f5d",
+        "name": "Schematic1",
+        "board": "de69442f7039da70",
+        "source": "",
+        "version": "1796740790559",
+        "updateTime": 1796740790559
+      }
+    },
+    "sheets": {
+      "b639d2ebe36fa008": {
+        "uuid": "b639d2ebe36fa008",
+        "title": "PCA-ESP12F-DEV",
+        "schematic_uuid": "9af03a096f7d6f5d",
+        "zIndex": 1,
+        "source": "",
+        "version": "1796740790578",
+        "updateTime": 1796740790578
+      }
+    },
+    "pcbs": {},
+    "panels": {},
+    "blockSymbols": {},
+    "owner": {
+      "uuid": "befd42817ff2cf4b9765b58620061009"
+    },
+    "simSchematics": {},
+    "simulations": {}
+  },
+  "config": {
+    "defaultSheet": "",
+    "settings": {}
+  }
+}

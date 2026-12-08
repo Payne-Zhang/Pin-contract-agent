@@ -1,0 +1,75 @@
+{
+  "_comment": "模型 API 配置。api_key 支持 'env:变量名'；不要把真实密钥提交到赛事包。",
+  "mode": "auto",
+  "selected": "siliconflow",
+  "request": {
+    "timeout": 20,
+    "max_tokens": 1200,
+    "temperature": 0.2
+  },
+  "providers": [
+    {
+      "name": "siliconflow",
+      "base_url": "https://api.siliconflow.cn/v1",
+      "api_key": "",
+      "model": "Qwen/Qwen3-8B",
+      "enabled": true,
+      "priority": 1,
+      "note": "硅基流动，国内直连，部分模型永久免费"
+    },
+    {
+      "name": "zhipu",
+      "base_url": "https://open.bigmodel.cn/api/paas/v4",
+      "api_key": "",
+      "model": "glm-4.7-flash",
+      "enabled": true,
+      "priority": 2,
+      "note": "智谱 GLM Flash 系列长期免费"
+    },
+    {
+      "name": "dashscope",
+      "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "api_key": "",
+      "model": "qwen-plus",
+      "enabled": true,
+      "priority": 3,
+      "note": "阿里百炼，新用户有赠送额度"
+    },
+    {
+      "name": "openrouter",
+      "base_url": "https://openrouter.ai/api/v1",
+      "api_key": "",
+      "model": "deepseek/deepseek-chat:free",
+      "enabled": true,
+      "priority": 4,
+      "note": "聚合网关，:free 模型每天有免费次数"
+    },
+    {
+      "name": "groq",
+      "base_url": "https://api.groq.com/openai/v1",
+      "api_key": "",
+      "model": "llama-3.3-70b-versatile",
+      "enabled": true,
+      "priority": 5,
+      "note": "Groq 免费开发者层，约 30 rpm"
+    },
+    {
+      "name": "gemini",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+      "api_key": "",
+      "model": "gemini-2.0-flash",
+      "enabled": true,
+      "priority": 6,
+      "note": "Google AI Studio OpenAI 兼容端点，免费层"
+    },
+    {
+      "name": "mistral",
+      "base_url": "https://api.mistral.ai/v1",
+      "api_key": "",
+      "model": "mistral-small-latest",
+      "enabled": true,
+      "priority": 7,
+      "note": "Mistral La Plateforme 免费层"
+    }
+  ]
+}

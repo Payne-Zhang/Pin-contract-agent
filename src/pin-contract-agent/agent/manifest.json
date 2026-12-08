@@ -1,0 +1,58 @@
+{
+  "schema": "pincontract.agent-skill/1",
+  "name": "Pin Contract Agent",
+  "version": "0.2.0",
+  "track": "嘉立创 EDA AI 驱动硬件开发工具生态热身赛 / AI Agent 赛道",
+  "description": "从嘉立创 EDA 工程抽取网表，生成引脚契约和自检固件，用确定性比对证明板子与设计一致。",
+  "entrypoint": "agent/SKILL.md",
+  "language": "zh-CN",
+  "tags": ["eda", "jlceda", "eprj3", "netlist", "pin-contract", "ci", "hardware-verification"],
+  "capabilities": [
+    "eprj3-folder-ingest",
+    "enet-official-netlist-ingest",
+    "netlist-freeze-with-signoff",
+    "static-electrical-rules",
+    "knowledge-coverage-gate",
+    "pin-contract-generation",
+    "self-test-firmware-generation",
+    "serial-log-compare"
+  ],
+  "inputs": {
+    "project": ".eprj3 文件夹工程（含 .enet）或 netlist.json",
+    "signer": "人工签核人姓名",
+    "knowledge_base": ["data/device_library.json", "data/mcu_af_table.json"],
+    "serial_log": "reports/serial.log（实测阶段）"
+  },
+  "outputs": [
+    "build/frozen_netlist.json",
+    "build/issues.json",
+    "build/issues.md",
+    "build/coverage.json",
+    "build/pin_contract.json",
+    "build/pin_contract.md",
+    "build/pin_contract.csv",
+    "firmware/generated/",
+    "reports/io_test_report.md",
+    "reports/junit.xml",
+    "reports/diff.json"
+  ],
+  "commands": {
+    "version": "python -m pincontract.cli --version",
+    "freeze": "python -m pincontract.cli freeze --input <project> --sign <signer>",
+    "check": "python -m pincontract.cli check --min-coverage 0.8",
+    "contract": "python -m pincontract.cli contract",
+    "firmware": "python -m pincontract.cli firmware",
+    "compare": "python -m pincontract.cli compare --log <serial.log> --board <board>"
+  },
+  "hard_rules": [
+    "AI 不定义真值",
+    "未签核不生成契约",
+    "抽取失败显式报错，不返回空网表",
+    "mock HAL 不冒充板级实测",
+    "知识库覆盖率不足时判 ERROR"
+  ],
+  "tests": {
+    "command": "python tests/test_all.py",
+    "expected": "10/10 通过；无 gcc 环境 T4 标记为跳过"
+  }
+}

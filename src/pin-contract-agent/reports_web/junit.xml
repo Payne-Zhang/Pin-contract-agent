@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="WEB_TEST" tests="3" failures="0" errors="0" skipped="0">
+  <testcase classname="indicator" name="D1.1">
+  </testcase>
+  <testcase classname="analog_in" name="U1.6">
+  </testcase>
+  <testcase classname="gpio_out" name="U1.16">
+  </testcase>
+</testsuite>

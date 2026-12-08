@@ -1,0 +1,332 @@
+{
+  "schema": "pincontract.netlist/1",
+  "_note": "ESP8266EX 缺陷版：相对修复版只改 3 处 —— LED 误接启动脚 GPIO15、TOUT 误接 5V、GPIO4 留空。应命中 R2.debug_pin 与 R1.abs_max。",
+  "devices": [
+    {
+      "ref": "U1",
+      "part": "ESP8266EX",
+      "package": "QFN32"
+    },
+    {
+      "ref": "D1",
+      "part": "LED_0402",
+      "package": "0402"
+    },
+    {
+      "ref": "R1",
+      "part": "RES_0603",
+      "package": "0603"
+    },
+    {
+      "ref": "R2",
+      "part": "RES_0603",
+      "package": "0603"
+    },
+    {
+      "ref": "R3",
+      "part": "RES_0603",
+      "package": "0603"
+    },
+    {
+      "ref": "R4",
+      "part": "RES_0603",
+      "package": "0603"
+    }
+  ],
+  "pins": [
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 1,
+      "name": "VDDA",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 2,
+      "name": "LNA",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 3,
+      "name": "VDD3P3",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 4,
+      "name": "VDD3P3",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 5,
+      "name": "VDD_RTCP",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 6,
+      "name": "TOUT",
+      "net": "VCC_5V"
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 7,
+      "name": "CHIP_EN",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 8,
+      "name": "GPIO16",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 9,
+      "name": "GPIO14",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 10,
+      "name": "GPIO12",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 11,
+      "name": "VDDPST",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 12,
+      "name": "GPIO13",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 13,
+      "name": "GPIO15",
+      "net": "LED_STATUS"
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 14,
+      "name": "GPIO2",
+      "net": "BOOT_CFG2"
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 15,
+      "name": "GPIO0",
+      "net": "BOOT_CFG0"
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 16,
+      "name": "GPIO4",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 17,
+      "name": "VDDPST",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 18,
+      "name": "SDIO_DATA_2",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 19,
+      "name": "SDIO_DATA_3",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 20,
+      "name": "SDIO_CMD",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 21,
+      "name": "SDIO_CLK",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 22,
+      "name": "SDIO_DATA_0",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 23,
+      "name": "SDIO_DATA_1",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 24,
+      "name": "GPIO5",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 25,
+      "name": "U0RXD",
+      "net": "UART0_RX"
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 26,
+      "name": "U0TXD",
+      "net": "UART0_TX"
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 27,
+      "name": "XTAL_OUT",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 28,
+      "name": "XTAL_IN",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 29,
+      "name": "VDDDP",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 30,
+      "name": "VDDA",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 31,
+      "name": "RES12K",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "package": "QFN32",
+      "number": 32,
+      "name": "EXT_RSTB",
+      "net": "ESP_RST"
+    },
+    {
+      "ref": "D1",
+      "package": "0402",
+      "number": 1,
+      "name": "A",
+      "net": "LED_STATUS"
+    },
+    {
+      "ref": "D1",
+      "package": "0402",
+      "number": 2,
+      "name": "K",
+      "net": "GND"
+    },
+    {
+      "ref": "R1",
+      "package": "0603",
+      "number": 1,
+      "name": "1",
+      "net": "LED_STATUS"
+    },
+    {
+      "ref": "R1",
+      "package": "0603",
+      "number": 2,
+      "name": "2",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "R2",
+      "package": "0603",
+      "number": 1,
+      "name": "1",
+      "net": "BOOT_CFG"
+    },
+    {
+      "ref": "R2",
+      "package": "0603",
+      "number": 2,
+      "name": "2",
+      "net": "GND"
+    },
+    {
+      "ref": "R3",
+      "package": "0603",
+      "number": 1,
+      "name": "1",
+      "net": "BOOT_CFG0"
+    },
+    {
+      "ref": "R3",
+      "package": "0603",
+      "number": 2,
+      "name": "2",
+      "net": "VDD_3V3"
+    },
+    {
+      "ref": "R4",
+      "package": "0603",
+      "number": 1,
+      "name": "1",
+      "net": "BOOT_CFG2"
+    },
+    {
+      "ref": "R4",
+      "package": "0603",
+      "number": 2,
+      "name": "2",
+      "net": "VDD_3V3"
+    }
+  ]
+}

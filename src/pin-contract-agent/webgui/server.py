@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+"""本地网页 GUI 后端（仅标准库，只监听 127.0.0.1）。
+
+启动：
+    python webgui/server.py
+然后浏览器打开 http://127.0.0.1:8765
+
+安全边界：
+  · 不执行用户提交的任意命令，只调用固定的 CLI 子命令
+  · 样例选择走白名单，不接受任意路径
+  · 模型密钥不回显给浏览器（只给掩码）
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from pincontract import __version__  # noqa: E402
+from pincontract.advice import generate_advice  # noqa: E402
+from pincontract.apihub import (  # noqa: E402
+    AllProvidersFailed,
+    chat,
+    load_config,
+    public_config,
+    save_config,
+)
+
+SAMPLES: dict[str, dict[str, str]] = {
+    "esp8266_fixed": {
+        "label": "ESP8266 修复版（预期 0 ERROR）",
+        "input": "data/samples/esp8266_fixed_netlist.json",
+    },
+    "esp8266_defect": {
+        "label": "ESP8266 缺陷版（预期 2 ERROR）",
+        "input": "data/samples/esp8266_defect_netlist.json",
+    },
+    "stm32_fixed": {
+        "label": "STM32 修复版（预期 0 ERROR）",
+        "input": "data/samples/fixed_board_netlist.json",
+    },
+    "stm32_defect": {
+        "label": "STM32 缺陷版（预期 7 ERROR）",
+        "input": "data/samples/sample_board_netlist.json",
+    },
+    "esp12f_real": {
+        "label": "ESP-12F 真实 EDA 工程（预期 0 ERROR）",
+        "input": "../../eda/esp12f-dev/netlist.json",
+    },
+    "esp12f_real_defect": {
+        "label": "ESP-12F 真实工程缺陷版（ADC 接 3.3V）",
+        "input": "../../eda/esp12f-dev/netlist_defect.json",
+    },
+}
+
+BUILD_ROOT = ROOT / "build_web"
+REPORTS_ROOT = ROOT / "reports_web"
+INDEX = Path(__file__).resolve().parent / "index.html"
+ENV = {**os.environ, "PYTHONPATH": str(ROOT)}
+
+
+def _read_json(path: Path) -> Any | None:
+    if not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None
+
+
+def run_cli(args: list[str], allow_fail: bool = False) -> dict[str, Any]:
+    r = subprocess.run(
+        [sys.executable, "-m", "pincontract.cli", *args],
+        cwd=ROOT,
+        env=ENV,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if r.returncode != 0 and not allow_fail:
+        raise RuntimeError(f"{args[0]} 失败 (rc={r.returncode}):\n{r.stdout}\n{r.stderr}")
+    return {"cmd": args[0], "rc": r.returncode, "stdout": r.stdout, "stderr": r.stderr}
+
+
+def run_pipeline(sample: str, sign: str, min_coverage: float) -> dict[str, Any]:
+    if sample not in SAMPLES:
+        raise ValueError(f"未知样例: {sample}")
+    meta = SAMPLES[sample]
+    build = BUILD_ROOT / sample
+    build.mkdir(parents=True, exist_ok=True)
+    frozen = build / "frozen.json"
+    steps: list[dict[str, Any]] = []
+
+    common = [
+        "--lib", str(ROOT / "data" / "device_library.json"),
+        "--af", str(ROOT / "data" / "mcu_af_table.json"),
+    ]
+
+    steps.append(run_cli([
+        "freeze", "--input", str(ROOT / meta["input"]),
+        *common, "--build", str(build), "--out", str(frozen), "--sign", sign,
+    ]))
+    steps.append(run_cli([
+        "check", *common, "--frozen", str(frozen), "--build", str(build),
+        "--min-coverage", str(min_coverage),
+    ], allow_fail=True))
+    steps.append(run_cli([
+        "contract", *common, "--frozen", str(frozen), "--build", str(build),
+    ]))
+    steps.append(run_cli([
+        "firmware", *common, "--frozen", str(frozen), "--build", str(build),
+        "--out", str(build / "firmware"),
+    ]))
+
+    issues = _read_json(build / "issues.json") or []
+    errors = [i for i in issues if i.get("severity") == "ERROR"]
+    expected = _read_json(build / "firmware" / "expected.json") or {}
+
+    return {
+        "sample": sample,
+        "label": meta["label"],
+        "build_dir": str(build),
+        "steps": steps,
+        "issues": {
+            "total": len(issues),
+            "errors": len(errors),
+            "warnings": sum(1 for i in issues if i.get("severity") == "WARN"),
+            "top": [
+                {
+                    "rule": i.get("rule"),
+                    "location": i.get("location"),
+                    "message": i.get("message"),
+                    "suggestion": i.get("suggestion"),
+                    "table_ref": i.get("table_ref"),
+                }
+                for i in errors[:12]
+            ],
+        },
+        "coverage": _read_json(build / "coverage.json"),
+        "cases": len(expected.get("cases") or []),
+    }
+
+
+def run_compare(sample: str, log_text: str, board: str) -> dict[str, Any]:
+    if sample not in SAMPLES:
+        raise ValueError(f"未知样例: {sample}")
+    REPORTS_ROOT.mkdir(parents=True, exist_ok=True)
+    log = REPORTS_ROOT / f"{sample}_serial.log"
+    log.write_text(log_text, encoding="utf-8")
+    expected = BUILD_ROOT / sample / "firmware" / "expected.json"
+    if not expected.is_file():
+        raise RuntimeError("请先对同一样例运行一次流水线，生成 expected.json")
+
+    step = run_cli([
+        "compare", "--expected", str(expected), "--log", str(log),
+        "--out", str(REPORTS_ROOT), "--board", board or "WEB_MANUAL",
+    ], allow_fail=True)
+    diff = _read_json(REPORTS_ROOT / "diff.json")
+    rows = diff if isinstance(diff, list) else ((diff or {}).get("rows") or [])
+    report = REPORTS_ROOT / "io_test_report.md"
+    return {
+        "rc": step["rc"],
+        "stdout": step["stdout"],
+        "stderr": step["stderr"],
+        "rows": rows[:60],
+        "total": len(rows),
+        "bad": sum(1 for r in rows if str(r.get("status", "PASS")) != "PASS"),
+        "report": str(report) if report.is_file() else "",
+    }
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "PinContractWeb/0.4"
+
+    def log_message(self, fmt: str, *args: Any) -> None:
+        print(f"[web] {self.address_string()} - {fmt % args}")
+
+    def _send(self, code: int, body: bytes, ctype: str) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, obj: Any, code: int = 200) -> None:
+        self._send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
+
+    def _body(self) -> dict[str, Any]:
+        n = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(n) if n else b"{}"
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except json.JSONDecodeError:
+            raise ValueError("请求体不是合法 JSON")
+
+    def do_GET(self) -> None:  # noqa: N802
+        path = urlparse(self.path).path
+        try:
+            if path in ("/", "/index.html"):
+                self._send(200, INDEX.read_bytes(), "text/html; charset=utf-8")
+            elif path == "/api/status":
+                self._json({
+                    "version": __version__,
+                    "samples": [{"key": k, "label": v["label"]} for k, v in SAMPLES.items()],
+                    "config": public_config(load_config()),
+                })
+            elif path == "/api/config":
+                self._json(public_config(load_config()))
+            else:
+                self._json({"error": "not found"}, 404)
+        except Exception as exc:  # noqa: BLE001
+            self._json({"error": str(exc)}, 500)
+
+    def do_POST(self) -> None:  # noqa: N802
+        path = urlparse(self.path).path
+        try:
+            body = self._body()
+            if path == "/api/run":
+                self._json(run_pipeline(
+                    str(body.get("sample", "")),
+                    str(body.get("sign") or "web-user"),
+                    float(body.get("min_coverage", 0.9)),
+                ))
+            elif path == "/api/compare":
+                self._json(run_compare(
+                    str(body.get("sample", "")),
+                    str(body.get("log", "")),
+                    str(body.get("board", "")),
+                ))
+            elif path == "/api/config":
+                cfg = load_config()
+                incoming = body.get("config") or {}
+                cfg["mode"] = str(incoming.get("mode", cfg.get("mode", "auto")))
+                cfg["selected"] = str(incoming.get("selected", cfg.get("selected", "")))
+                old = {p.get("name"): p for p in cfg.get("providers", [])}
+                merged: list[dict[str, Any]] = []
+                for p in incoming.get("providers", []):
+                    name = str(p.get("name", ""))
+                    item = dict(old.get(name, {}))
+                    item.update({k: v for k, v in p.items() if k != "api_key"})
+                    # 掩码值代表"不修改"，避免把 **** 写回配置
+                    key = str(p.get("api_key", ""))
+                    if key and "★" not in key and "*" not in key:
+                        item["api_key"] = key
+                    merged.append(item)
+                if merged:
+                    cfg["providers"] = merged
+                save_config(cfg)
+                self._json({"ok": True, "config": public_config(cfg)})
+            elif path == "/api/llm-test":
+                msg = str(body.get("message") or "回复 OK 两个字即可")
+                result = chat([{"role": "user", "content": msg}])
+                self._json({
+                    "provider": result.provider,
+                    "model": result.model,
+                    "reply": result.text[:400],
+                    "attempts": result.attempts,
+                })
+            elif path == "/api/advice":
+                out = generate_advice(
+                    Path(str(body.get("build_dir") or "")),
+                    REPORTS_ROOT,
+                )
+                self._json(out)
+            else:
+                self._json({"error": "not found"}, 404)
+        except AllProvidersFailed as exc:
+            self._json({"error": f"所有模型端点失败：{exc}"}, 502)
+        except (ValueError, RuntimeError) as exc:
+            self._json({"error": str(exc)}, 400)
+        except Exception as exc:  # noqa: BLE001
+            self._json({"error": f"{type(exc).__name__}: {exc}"}, 500)
+
+
+def main() -> None:
+    port = int(os.environ.get("PCA_WEB_PORT", "8765"))
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    print(f"Pin Contract Agent Web GUI  v{__version__}")
+    print(f"打开浏览器： http://127.0.0.1:{port}")
+    print("按 Ctrl+C 停止")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n已停止")
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

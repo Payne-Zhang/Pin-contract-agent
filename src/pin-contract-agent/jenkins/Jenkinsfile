@@ -1,0 +1,230 @@
+/* 引脚契约与固件一致性 Agent —— CI 流水线
+ *
+ * 对应需求：
+ *   需求5 —— 检测到项目代码变动后自动触发测试（pollSCM + webhook + 按变更路径条件执行）
+ *   需求4 —— AI 生成/更新 Jenkinsfile 草稿的入口（jenkins-gen 命令产出草稿，人工 review 后并入）
+ *
+ * 真值边界（不可弱化）：
+ *   · freeze 必须人工签核（SIGNER 参数默认非空）
+ *   · check 失败 = 流水线失败，绝不加 || true
+ *   · AI 步骤只写 reports/ 草稿，不覆盖 tests/ / jenkins/Jenkinsfile / 任何 build/ 真值
+ *
+ * 触发方式（二选一或都用）：
+ *   A. pollSCM：下面 triggers{} 已配，每 5 分钟轮询一次仓库
+ *   B. webhook：装 Generic Webhook Trigger 插件，或用 Git 仓库的 Jenkins webhook；
+ *      在 Job 配置里勾选「触发远程构建」，token 填 Jenkins 凭据，不写进本文件。
+ *   C. 手动：带参数构建，用于换板子/换签核人。
+ */
+pipeline {
+    agent any
+
+    parameters {
+        string(name: 'NETLIST', defaultValue: 'data/samples/esp8266_fixed_netlist.json',
+               description: '网表文件（.eprj3 / .enet / netlist.json）')
+        string(name: 'SIGNER', defaultValue: '爽哥',
+               description: '网表签核人 —— 未签核的网表不具备真值效力，禁止留空')
+        string(name: 'BOARD', defaultValue: 'REV_A', description: '板子标识')
+        string(name: 'SERIAL_PORT', defaultValue: 'COM3', description: '真机串口（USE_MOCK_HAL=false 时用）')
+        booleanParam(name: 'USE_MOCK_HAL', defaultValue: true,
+                     description: '用主机模拟 HAL（无实物板时验证链路，不代表板级实测）')
+        booleanParam(name: 'RUN_AI_EXTRAS', defaultValue: true,
+                     description: '运行 AI 扩展：引脚审查 / 测试草稿 / Jenkinsfile 草稿（仅 reports/）')
+    }
+
+    // 需求5：定时轮询。webhook 由 Job 侧配置，不落明文 token。
+    triggers {
+        pollSCM('H/5 * * * *')
+    }
+
+    environment {
+        PY = 'python'
+        PYTHONPATH = "${WORKSPACE}"
+        BUILD_DIR = 'build'
+        REPORT_DIR = 'reports'
+        // 资源限制：给 Jenkins 与主进程留内存，避免 OOM（详见 docs/Jenkins本地部署与内存评估.md）
+        PYTHONUNBUFFERED = '1'
+        JAVA_OPTS = '-Xms512m -Xmx1500m -XX:MaxMetaspaceSize=384m'
+    }
+
+    options {
+        timestamps()
+        buildDiscarder(logRotator(numToKeepStr: '30'))
+        // 同一 Job 不并发，避免多个构建抢串口/内存
+        disableConcurrentBuilds()
+        // 超过 25 分钟强制结束，防止卡死的构建占内存
+        timeout(time: 25, unit: 'MINUTES')
+    }
+
+    stages {
+        stage('0. 环境与资源') {
+            steps {
+                sh "${PY} --version"
+                sh "${PY} -m pincontract.cli --version"
+                echo "当前构建号: ${env.BUILD_NUMBER} / 触发者: ${env.BUILD_CAUSE ?: '定时任务或 webhook'}"
+            }
+        }
+
+        // 需求5：变更检测。用 git diff 判断改了什么，决定后续 stage 跑哪些。
+        // pollSCM / webhook 触发时 GIT_COMMIT 与 GIT_PREVIOUS_COMMIT 由 Jenkins 提供。
+        stage('1. 变更检测（按路径条件执行）') {
+            steps {
+                script {
+                    def changed = sh(
+                        script: """
+                            if [ -n "${env.GIT_PREVIOUS_COMMIT}" ] && [ "${env.GIT_PREVIOUS_COMMIT}" != "${env.GIT_COMMIT}" ]; then
+                                git diff --name-only ${env.GIT_PREVIOUS_COMMIT} ${env.GIT_COMMIT} || true
+                            else
+                                echo '(首次构建或无上一次提交，按全量处理)'
+                            fi
+                        """,
+                        returnStdout: true
+                    ).trim()
+                    env.CHANGED_FILES = changed
+                    echo "变动文件:\n${changed}"
+
+                    // 分类：网表/知识库变动 -> 必须跑 freeze+check；仅文档变动 -> 仍跑基础校验但跳过 AI
+                    def hasTruthChange = (changed ==~ /(?s).*(device_library|mcu_af_table|netlist|\.enet|\.eprj3).*/)
+                    def hasCodeChange = (changed ==~ /(?s).*(pincontract\/|webgui\/|tests\/|firmware\/).*/)
+                    def isFirstBuild = changed.contains('首次构建')
+                    env.RUN_TRUTH_PIPELINE = (hasTruthChange || hasCodeChange || isFirstBuild) ? 'true' : 'false'
+                    echo "是否跑真值流水线: ${env.RUN_TRUTH_PIPELINE}"
+                }
+            }
+        }
+
+        stage('2. 网表冻结（人签核）') {
+            when { expression { env.RUN_TRUTH_PIPELINE == 'true' } }
+            steps {
+                script {
+                    if (!params.SIGNER?.trim()) {
+                        error 'SIGNER 不能为空 —— 未签核的网表不具备真值效力'
+                    }
+                }
+                sh """
+                    ${PY} -m pincontract.cli freeze \\
+                      --input "${params.NETLIST}" \\
+                      --sign "${params.SIGNER}"
+                """
+            }
+        }
+
+        stage('3. 静态校验') {
+            when { expression { env.RUN_TRUTH_PIPELINE == 'true' } }
+            steps {
+                // check 失败 = 流水线失败，绝不加 || true
+                sh "${PY} -m pincontract.cli check --min-coverage 0.9"
+            }
+            post {
+                always {
+                    archiveArtifacts artifacts: "${BUILD_DIR}/issues.*,${BUILD_DIR}/coverage.json", allowEmptyArchive: true
+                }
+            }
+        }
+
+        stage('4. 生成引脚契约') {
+            when { expression { env.RUN_TRUTH_PIPELINE == 'true' } }
+            steps {
+                sh "${PY} -m pincontract.cli contract"
+            }
+            post {
+                always {
+                    archiveArtifacts artifacts: "${BUILD_DIR}/pin_contract.*", allowEmptyArchive: true
+                }
+            }
+        }
+
+        stage('5. 生成并编译自检固件') {
+            when { expression { env.RUN_TRUTH_PIPELINE == 'true' } }
+            steps {
+                sh "${PY} -m pincontract.cli firmware"
+                sh """
+                    gcc -std=c99 -Wall -Wextra \\
+                      -I firmware/generated -I firmware/mock \\
+                      firmware/generated/board_pins.c \\
+                      firmware/generated/main_selftest.c \\
+                      firmware/mock/hal_mock.c \\
+                      -o ${BUILD_DIR}/selftest
+                """
+            }
+            post {
+                always {
+                    archiveArtifacts artifacts: 'firmware/generated/**', allowEmptyArchive: true
+                }
+            }
+        }
+
+        stage('6. 实测采集（mock 或真机）') {
+            when { expression { env.RUN_TRUTH_PIPELINE == 'true' } }
+            steps {
+                script {
+                    if (params.USE_MOCK_HAL) {
+                        echo '主机模拟 HAL —— 验证链路，不代表板级实测'
+                        sh "${BUILD_DIR}/selftest > ${REPORT_DIR}/serial.log 2>&1 || true"
+                    } else {
+                        echo "烧录固件到板子，从 ${params.SERIAL_PORT} 采集日志"
+                        sh """
+                            ${PY} scripts/flash_and_capture.py \\
+                              --port ${params.SERIAL_PORT} \\
+                              --out ${REPORT_DIR}/serial.log
+                        """
+                    }
+                }
+            }
+        }
+
+        stage('7. 比对：实测 vs 契约') {
+            when { expression { env.RUN_TRUTH_PIPELINE == 'true' } }
+            steps {
+                sh """
+                    ${PY} -m pincontract.cli compare \\
+                      --log ${REPORT_DIR}/serial.log \\
+                      --board "${params.BOARD}" \\
+                      --build-number ${env.BUILD_NUMBER} \\
+                      --git-commit "${env.GIT_COMMIT ?: 'unknown'}"
+                """
+            }
+            post {
+                always {
+                    junit "${REPORT_DIR}/junit.xml"
+                    archiveArtifacts artifacts: "${REPORT_DIR}/**", allowEmptyArchive: true
+                }
+            }
+        }
+
+        // 需求1/2/4：AI 扩展步骤，产物全部是 reports/ 草稿。失败不阻断主流水线。
+        stage('8. AI 扩展（草稿，非真值）') {
+            when { expression { params.RUN_AI_EXTRAS && env.RUN_TRUTH_PIPELINE == 'true' } }
+            steps {
+                script {
+                    try {
+                        sh "${PY} -m pincontract.cli wiki"
+                        sh "${PY} -m pincontract.cli review --input \"${params.NETLIST}\""
+                        sh "${PY} -m pincontract.cli gentest"
+                        sh "${PY} -m pincontract.cli jenkins-gen"
+                        sh "${PY} -m pincontract.cli advice --build ${BUILD_DIR}"
+                    } catch (Exception e) {
+                        echo "AI 扩展步骤失败（不影响主校验结论）: ${e}"
+                        unstable('AI 扩展步骤失败，主流水线校验结论仍有效')
+                    }
+                }
+            }
+            post {
+                always {
+                    archiveArtifacts artifacts: 'reports/ai_*/**,reports/ai_*/**/*,reports/agent_advice.md,wiki/code_tree.md', allowEmptyArchive: true
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            echo "结论见 ${REPORT_DIR}/io_test_report.md；AI 草稿见 reports/ai_*/"
+        }
+        failure {
+            echo '流水线失败 —— 先看 issues.md（设计错误）与 io_test_report.md（实测不一致）'
+        }
+        unstable {
+            echo 'AI 扩展步骤有失败，但静态校验/比对结论有效'
+        }
+    }
+}

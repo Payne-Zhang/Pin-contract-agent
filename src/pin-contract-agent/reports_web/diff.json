@@ -1,0 +1,29 @@
+[
+  {
+    "id": "D1.1",
+    "net": "LED_STATUS",
+    "role": "indicator",
+    "level": "L1",
+    "expected": "PASS",
+    "observed": "PASS",
+    "status": "PASS"
+  },
+  {
+    "id": "U1.6",
+    "net": "ADC_A0",
+    "role": "analog_in",
+    "level": "L0",
+    "expected": "PASS",
+    "observed": "PASS",
+    "status": "PASS"
+  },
+  {
+    "id": "U1.16",
+    "net": "LED_STATUS",
+    "role": "gpio_out",
+    "level": "L0",
+    "expected": "PASS",
+    "observed": "PASS",
+    "status": "PASS"
+  }
+]

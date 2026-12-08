@@ -1,0 +1,573 @@
+"""命令行入口。
+
+完整链路（对应赛题要的「需求→执行→校验→反馈」闭环）：
+
+  pca freeze    冻结网表（人签核）      -> frozen_netlist.json
+  pca check     静态校验                -> issues.json / issues.md
+  pca contract  生成引脚契约            -> pin_contract.{json,md,csv}
+  pca firmware  生成自检固件 + 期望表   -> pin_tests.h / expected.json
+  pca compare   比对实测 vs 期望        -> report.md / junit.xml
+  pca all       一把跑完前四步
+
+AI 扩展（全部产出草稿，不碰真值）：
+  pca wiki        扫描源码树生成 AI 上下文 wiki
+  pca review      AI 根据 .eprj3 检查引脚表      -> reports/ai_review/pin_review.draft.md
+  pca gentest     AI 生成测试代码草稿            -> reports/ai_tests/test_generated_draft.py
+  pca jenkins-gen AI 生成 Jenkinsfile 草稿       -> reports/ai_jenkins/Jenkinsfile.draft
+  pca advice      LLM 给下一步建议               -> reports/agent_advice.md
+
+退出码约定（Jenkins 直接可用）：
+  0 = 通过    1 = 有 ERROR 级问题 / 实测不一致    2 = 使用错误
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from . import __version__
+from .advice import generate_advice
+from .aiwork import generate_jenkins, generate_tests, review_pins
+from .apihub import AllProvidersFailed
+from .compare import (
+    compare,
+    load_expected,
+    parse_serial_log,
+    render_report_md,
+    summarize,
+    write_junit,
+)
+from .contract import build_contract, save_contract
+from .extract import (
+    ExtractError,
+    build_frozen,
+    load_eprj3,
+    load_intermediate,
+    selfcheck,
+)
+from .firmware import save_firmware
+from .knowledge import KnowledgeBase
+from .model import ERROR, INFO, FrozenNetlist, Issue, count_by_severity, sort_issues
+from .rules import coverage, run_all
+
+DEFAULT_LIB = "data/device_library.json"
+DEFAULT_AF = "data/mcu_af_table.json"
+DEFAULT_FROZEN = "build/frozen_netlist.json"
+DEFAULT_BUILD = "build"
+
+
+# ---------------------------------------------------------------- 辅助
+
+
+def _kb(args) -> KnowledgeBase:
+    lib, af = Path(args.lib), Path(args.af)
+    if not lib.is_file():
+        raise SystemExit(f"[错误] 器件知识库不存在: {lib}")
+    if not af.is_file():
+        raise SystemExit(f"[错误] 复用功能表不存在: {af}")
+    return KnowledgeBase.load(lib, af)
+
+
+def _load_frozen(args) -> FrozenNetlist:
+    p = Path(args.frozen)
+    if not p.is_file():
+        raise SystemExit(f"[错误] 冻结网表不存在: {p}\n请先运行: pca freeze ...")
+    return FrozenNetlist.load(p)
+
+
+def _print_issues(issues) -> None:
+    if not issues:
+        print("  未发现问题。")
+        return
+    for i in issues:
+        print(f"  [{i.severity}] {i.rule}  {i.location}")
+        print(f"      {i.message}")
+        if i.suggestion:
+            print(f"      → {i.suggestion}")
+
+
+# ---------------------------------------------------------------- freeze
+
+
+def cmd_freeze(args) -> int:
+    src = Path(args.input)
+    try:
+        if src.suffix.lower() in (".eprj3", ".zip") or src.is_dir():
+            raw = load_eprj3(src, Path(args.af))
+        else:
+            raw = load_intermediate(src)
+    except ExtractError as e:
+        print(f"[错误] 抽取失败：\n{e}", file=sys.stderr)
+        return 2
+
+    parts = {}
+    if args.parts:
+        parts = json.loads(Path(args.parts).read_text(encoding="utf-8"))
+
+    nl = build_frozen(raw, source=src.name, device_parts=parts)
+    nl.sha256 = _hash_of(src)
+
+    kb = _kb(args)
+    problems = selfcheck(nl, kb.packages)
+
+    print(f"网表抽取完成：{len(nl.devices)} 个器件，{len(nl.pins)} 个引脚")
+    print(f"来源：{src.name}")
+    print(f"哈希：{nl.sha256[:16]}…")
+    print()
+
+    if problems:
+        print("完整性自检未通过（这就是人签核要看的证据）：")
+        for p in problems:
+            print(f"  ✗ {p}")
+        print()
+        if not args.force:
+            print("拒绝冻结。修好上述问题，或加 --force 强制冻结（不推荐）。")
+            return 1
+        print("--force 已指定，继续冻结。")
+
+    if args.sign:
+        nl.signed_by = args.sign
+        print(f"已签核：{args.sign}")
+    else:
+        print("⚠ 未指定 --sign，签核人为空。未签核的网表不具备真值效力。")
+
+    out = nl.save(Path(args.out))
+    print(f"已写入：{out}")
+    return 0 if (not problems or args.force) else 1
+
+
+def _hash_of(path: Path) -> str:
+    import hashlib
+
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+# ---------------------------------------------------------------- check
+
+
+def cmd_check(args) -> int:
+    nl = _load_frozen(args)
+    kb = _kb(args)
+
+    issues = sort_issues(run_all(nl, kb))
+
+    # 知识库覆盖率闸门：没数据不能伪装成没告警。
+    cov = coverage(nl, kb)
+    ratio = (cov["known"] / cov["total"]) if cov["total"] else 0.0
+    min_cov = float(getattr(args, "min_coverage", 0.0) or 0.0)
+    if min_cov > 0.0 and ratio + 1e-9 < min_cov:
+        issues.append(
+            Issue(
+                rule="R0.knowledge_coverage",
+                severity=ERROR,
+                message=(
+                    f"知识库覆盖率 {ratio:.1%} 低于闸门 {min_cov:.1%} "
+                    f"({cov['known']}/{cov['total']} 脚)"
+                ),
+                evidence=[
+                    "未登记的引脚会被静默跳过检查，低覆盖率下的 PASS 没有意义",
+                    "覆盖率只统计引脚级电气属性是否登记，不代表数据一定正确",
+                ],
+                suggestion="在 device_library.json / mcu_af_table.json 补录缺失器件与引脚",
+                table_ref="device_library.json:devices / mcu_af_table.json:mcus",
+            )
+        )
+    elif cov["unknown"]:
+        issues.append(
+            Issue(
+                rule="R0.knowledge_coverage",
+                severity=INFO,
+                message=(
+                    f"知识库覆盖 {cov['known']}/{cov['total']} 脚 ({ratio:.1%})，"
+                    f"{cov['unknown']} 脚未登记，相关规则未参与校验"
+                ),
+                evidence=["未登记引脚不产生 ERROR/WARN，避免把未知误报成错误"],
+                suggestion="可用 --min-coverage 把覆盖率设为硬闸门",
+                table_ref="device_library.json:devices / mcu_af_table.json:mcus",
+            )
+        )
+
+    issues = sort_issues(issues)
+    counts = count_by_severity(issues)
+
+    print(f"静态校验：{nl.source}  ({len(nl.pins)} 脚)")
+    print(f"签核人：{nl.signed_by or '未签核'}")
+    print(f"知识库覆盖：{cov['known']}/{cov['total']} ({ratio:.1%})")
+    print(
+        f"结果：ERROR {counts[ERROR]} / WARN {counts['WARN']} / INFO {counts['INFO']}"
+    )
+    print()
+    _print_issues(issues)
+    print()
+
+    out_dir = Path(args.build)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "issues.json").write_text(
+        json.dumps([i.to_dict() for i in issues], ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    (out_dir / "issues.md").write_text(_issues_md(issues, nl), encoding="utf-8")
+    (out_dir / "coverage.json").write_text(
+        json.dumps({**cov, "ratio": round(ratio, 4)}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    print(f"已写入：{out_dir / 'issues.json'}")
+    print(f"已写入：{out_dir / 'issues.md'}")
+    print(f"已写入：{out_dir / 'coverage.json'}")
+
+    return 1 if counts[ERROR] else 0
+
+
+def _issues_md(issues, nl: FrozenNetlist) -> str:
+    counts = count_by_severity(issues)
+    L = [
+        "# 静态校验报告",
+        "",
+        f"- 网表：`{nl.source}`",
+        f"- 哈希：`{nl.sha256[:16]}…`",
+        f"- 签核人：`{nl.signed_by or '未签核'}`",
+        f"- ERROR {counts[ERROR]} / WARN {counts['WARN']}",
+        "",
+    ]
+    if not issues:
+        L.append("✅ 未发现问题。")
+        return "\n".join(L) + "\n"
+    for i in issues:
+        L.append(f"## [{i.severity}] {i.rule} — {i.location}")
+        L.append("")
+        L.append(i.message)
+        L.append("")
+        if i.evidence:
+            L.append("**依据：**")
+            for e in i.evidence:
+                L.append(f"- {e}")
+            L.append("")
+        if i.suggestion:
+            L.append(f"**建议：** {i.suggestion}")
+            L.append("")
+        if i.table_ref:
+            L.append(f"**知识库出处：** `{i.table_ref}`")
+            L.append("")
+    return "\n".join(L)
+
+
+# ---------------------------------------------------------------- contract
+
+
+def cmd_contract(args) -> int:
+    nl = _load_frozen(args)
+    kb = _kb(args)
+    issues = sort_issues(run_all(nl, kb))
+
+    if not nl.is_signed and not args.allow_unsigned:
+        print(
+            "[错误] 网表未签核。契约是后续所有验证的真值来源，必须先人工签核。\n"
+            "  用法: pca freeze ... --sign 你的名字\n"
+            "  或显式加 --allow-unsigned（仅用于自测）",
+            file=sys.stderr,
+        )
+        return 2
+
+    contract = build_contract(nl, kb)
+    paths = save_contract(contract, nl, issues, Path(args.build))
+    print(f"引脚契约已生成：{len(contract['pins'])} 条")
+    for k, p in paths.items():
+        print(f"  {k:6s} -> {p}")
+    return 0
+
+
+# ---------------------------------------------------------------- firmware
+
+
+def cmd_firmware(args) -> int:
+    cpath = Path(args.build) / "pin_contract.json"
+    if not cpath.is_file():
+        print(f"[错误] 契约不存在: {cpath}\n请先运行: pca contract", file=sys.stderr)
+        return 2
+    contract = json.loads(cpath.read_text(encoding="utf-8"))
+    paths = save_firmware(contract, Path(args.out))
+    print("自检固件已生成（表驱动）：")
+    for k, p in paths.items():
+        print(f"  {k:12s} -> {p}")
+    print()
+    print("注意：pin_hal.h 的平台实现需要人写，生成器不代写寄存器操作。")
+    return 0
+
+
+# ---------------------------------------------------------------- compare
+
+
+def cmd_compare(args) -> int:
+    epath = Path(args.expected)
+    if not epath.is_file():
+        print(f"[错误] 期望表不存在: {epath}\n请先运行: pca firmware", file=sys.stderr)
+        return 2
+    expected = load_expected(epath)
+
+    logp = Path(args.log)
+    if not logp.is_file():
+        print(f"[错误] 串口日志不存在: {logp}", file=sys.stderr)
+        return 2
+    obs = parse_serial_log(logp.read_text(encoding="utf-8", errors="replace"))
+
+    rows = compare(expected, obs)
+    s = summarize(rows)
+
+    print(f"比对：期望 {len(expected.get('cases', []))} 项，板子上报 {len(obs)} 项")
+    print(
+        f"PASS {s['PASS']} / FAIL {s['FAIL']} / MISSING {s['MISSING']} / EXTRA {s['EXTRA']}"
+    )
+    print()
+
+    for r in rows:
+        if not r.ok:
+            print(f"  ✗ {r.id:14s} {r.status:8s} {r.net or '—':20s} {r.observed}")
+
+    build = {
+        "build_number": args.build_number or "-",
+        "git_commit": args.git_commit or "-",
+        "board": args.board or "-",
+    }
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "io_test_report.md").write_text(
+        render_report_md(rows, expected, build), encoding="utf-8"
+    )
+    (out_dir / "diff.json").write_text(
+        json.dumps([r.__dict__ for r in rows], ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    write_junit(rows, out_dir / "junit.xml", suite=args.board or "pin-contract")
+
+    print()
+    print(f"报告：{out_dir / 'io_test_report.md'}")
+    print(f"JUnit：{out_dir / 'junit.xml'}")
+    print(f"结论：{'PASS' if s['bad'] == 0 else 'FAIL'}")
+    return 0 if s["bad"] == 0 else 1
+
+
+# ---------------------------------------------------------------- all
+
+
+def cmd_wiki(args) -> int:
+    """扫描源码树生成 wiki，供 AI 生成测试代码使用。"""
+    from .wiki import build_wiki
+
+    roots = [Path(r) for r in args.roots] if args.roots else [Path(".")]
+    out = Path(args.out) if args.out else None
+    result = build_wiki(roots, out_dir=out)
+    print(f"源码树 wiki 已生成：{result['module_count']} 个 Python 模块")
+    print(f"  JSON -> {result['json']}")
+    print(f"  MD   -> {result['md']}")
+    return 0
+
+
+def cmd_review(args) -> int:
+    """需求1：AI 根据 .eprj3 检查引脚表，输出审查意见草稿。"""
+    try:
+        out = review_pins(
+            Path(args.input),
+            Path(args.af) if args.af else None,
+            config_path=args.config,
+        )
+    except AllProvidersFailed as e:
+        print(f"[错误] 所有模型端点均不可用：\n{e}", file=sys.stderr)
+        return 1
+    except ExtractError as e:
+        print(f"[错误] 抽取失败：\n{e}", file=sys.stderr)
+        return 2
+    print(f"抽取引脚表：{out['table']['device_count']} 器件 / {out['table']['pin_count']} 脚")
+    print(f"模型端点：{out['provider']} / {out['model']}")
+    print(out["text"].strip())
+    print()
+    print(f"审查草稿：{out['report']}")
+    print("边界：这是 AI 审查意见，不是真值，需人工复核。")
+    return 0
+
+
+def cmd_gentest(args) -> int:
+    """需求2：AI 生成测试代码草稿（语法自检，不碰真值）。"""
+    try:
+        out = generate_tests(
+            Path(args.contract) if args.contract else None,
+            config_path=args.config,
+        )
+    except AllProvidersFailed as e:
+        print(f"[错误] 所有模型端点均不可用：\n{e}", file=sys.stderr)
+        return 1
+    except (ValueError, ExtractError) as e:
+        print(f"[错误] 测试草稿生成失败：{e}", file=sys.stderr)
+        return 2
+    print(f"模型端点：{out['provider']} / {out['model']}")
+    print("生成的测试代码草稿：")
+    print(out["code"])
+    print()
+    print(f"已写入：{out['report']}")
+    print("边界：草稿不在默认测试套件内，需人工 review 后才可并入 tests/test_all.py。")
+    return 0
+
+
+def cmd_jenkinsgen(args) -> int:
+    """需求4：AI 生成/更新 Jenkinsfile 草稿（不覆盖现有）。"""
+    try:
+        out = generate_jenkins(config_path=args.config)
+    except AllProvidersFailed as e:
+        print(f"[错误] 所有模型端点均不可用：\n{e}", file=sys.stderr)
+        return 1
+    except ValueError as e:
+        print(f"[错误] Jenkinsfile 草稿生成失败：{e}", file=sys.stderr)
+        return 2
+    print(f"模型端点：{out['provider']} / {out['model']}")
+    print(f"Jenkinsfile 草稿：{out['report']}")
+    print("边界：草稿需人工 review 后才可替换 jenkins/Jenkinsfile。")
+    return 0
+
+
+def cmd_advice(args) -> int:
+    """LLM 决策建议：只写 reports/agent_advice.md，不修改任何真值文件。"""
+    try:
+        out = generate_advice(
+            Path(args.build),
+            Path(args.reports) if args.reports else None,
+            args.config,
+        )
+    except AllProvidersFailed as e:
+        print(f"[错误] 所有模型端点均不可用：\n{e}", file=sys.stderr)
+        print("  请检查 config/model_api.json 的 api_key / base_url / model。", file=sys.stderr)
+        return 1
+
+    print(f"模型端点：{out['provider']} / {out['model']}")
+    for a in out["attempts"]:
+        print(f"  已跳过 {a['provider']}: {a['reason']}")
+    print()
+    print(out["text"].strip())
+    print()
+    print(f"已写入：{out['report']}")
+    print("边界提示：本建议不修改冻结网表、知识库、expected.json 或比对结论。")
+    return 0
+
+
+def cmd_all(args) -> int:
+    """一把跑完：freeze -> check -> contract -> firmware。"""
+    rc = cmd_freeze(args)
+    if rc != 0 and not args.force:
+        return rc
+    rc = cmd_check(args)
+    check_rc = rc
+    cmd_contract(args)
+    cmd_firmware(args)
+    return 1 if check_rc else 0
+
+
+# ---------------------------------------------------------------- parser
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="pca",
+        description="引脚契约与固件一致性 Agent —— 网表冻结 / 静态校验 / 契约生成 / 实测比对",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=__doc__,
+    )
+    p.add_argument("--version", action="version", version=f"pca {__version__}")
+
+    sp = p.add_subparsers(dest="cmd", required=True)
+
+    def common(x):
+        x.add_argument("--lib", default=DEFAULT_LIB, help="器件知识库 JSON")
+        x.add_argument("--af", default=DEFAULT_AF, help="MCU 复用功能表 JSON")
+        x.add_argument("--build", default=DEFAULT_BUILD, help="输出目录")
+        x.add_argument("--frozen", default=DEFAULT_FROZEN, help="冻结网表路径")
+
+    f = sp.add_parser("freeze", help="冻结网表（人签核）")
+    common(f)
+    f.add_argument("--input", required=True, help="netlist.json 或 .eprj3")
+    f.add_argument("--out", default=DEFAULT_FROZEN)
+    f.add_argument("--parts", help="ref->型号 映射 JSON")
+    f.add_argument("--sign", help="签核人姓名")
+    f.add_argument("--force", action="store_true", help="自检不通过也冻结")
+    f.set_defaults(func=cmd_freeze)
+
+    c = sp.add_parser("check", help="静态校验")
+    common(c)
+    c.add_argument(
+        "--min-coverage", type=float, default=0.0,
+        help="知识库覆盖率硬闸门，如 0.8；低于该值判 ERROR（默认 0 不启用）",
+    )
+    c.set_defaults(func=cmd_check)
+
+    k = sp.add_parser("contract", help="生成引脚契约")
+    common(k)
+    k.add_argument("--allow-unsigned", action="store_true")
+    k.set_defaults(func=cmd_contract)
+
+    w = sp.add_parser("firmware", help="生成自检固件与期望表")
+    common(w)
+    w.add_argument("--out", default="firmware/generated")
+    w.set_defaults(func=cmd_firmware)
+
+    m = sp.add_parser("compare", help="比对实测与期望")
+    m.add_argument("--expected", default="firmware/generated/expected.json")
+    m.add_argument("--log", required=True, help="串口日志")
+    m.add_argument("--out", default="reports")
+    m.add_argument("--board", help="板子标识")
+    m.add_argument("--build-number", help="Jenkins BUILD_NUMBER")
+    m.add_argument("--git-commit", help="git commit")
+    m.set_defaults(func=cmd_compare)
+
+    v = sp.add_parser("advice", help="LLM 给下一步建议（不碰真值）")
+    v.add_argument("--build", default=DEFAULT_BUILD)
+    v.add_argument("--reports", help="报告目录，用于读取 diff.json")
+    v.add_argument("--config", help="模型 API 配置路径")
+    v.set_defaults(func=cmd_advice)
+
+    # ---- AI 扩展工作流（全部产出草稿，不碰真值） ----
+    w = sp.add_parser("wiki", help="扫描源码树生成 AI 上下文 wiki")
+    w.add_argument("--roots", nargs="*", help="要扫描的源码目录，默认当前目录")
+    w.add_argument("--out", help="wiki 输出目录，默认 wiki/")
+    w.set_defaults(func=cmd_wiki)
+
+    rv = sp.add_parser("review", help="AI 根据 .eprj3 检查引脚表（草稿）")
+    rv.add_argument("--input", required=True, help=".eprj3 / .enet / netlist.json")
+    rv.add_argument("--af", default=DEFAULT_AF)
+    rv.add_argument("--config", help="模型 API 配置路径")
+    rv.set_defaults(func=cmd_review)
+
+    gt = sp.add_parser("gentest", help="AI 生成测试代码草稿（不碰真值）")
+    gt.add_argument("--contract", help="pin_contract.json 路径（可选）")
+    gt.add_argument("--config", help="模型 API 配置路径")
+    gt.set_defaults(func=cmd_gentest)
+
+    jg = sp.add_parser("jenkins-gen", help="AI 生成 Jenkinsfile 草稿（不覆盖现有）")
+    jg.add_argument("--config", help="模型 API 配置路径")
+    jg.set_defaults(func=cmd_jenkinsgen)
+
+    a = sp.add_parser("all", help="freeze+check+contract+firmware 一把跑")
+    common(a)
+    a.add_argument("--input", required=True)
+    a.add_argument("--out", default=DEFAULT_FROZEN)
+    a.add_argument("--parts")
+    a.add_argument("--sign")
+    a.add_argument("--force", action="store_true")
+    a.add_argument("--min-coverage", type=float, default=0.0)
+    a.set_defaults(func=cmd_all)
+
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return args.func(args)
+    except ExtractError as e:
+        print(f"[错误] {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pin Contract Agent · Web GUI</title>
+<style>
+  :root {
+    --bg: #f5f7fa;
+    --card: #ffffff;
+    --border: #e3e8ef;
+    --text: #1f2937;
+    --muted: #6b7280;
+    --accent: #2563eb;
+    --ok: #16a34a;
+    --err: #dc2626;
+    --warn: #d97706;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    font-size: 14px; line-height: 1.6;
+  }
+  header {
+    background: #111827; color: #fff; padding: 18px 28px;
+  }
+  header h1 { margin: 0; font-size: 19px; font-weight: 650; }
+  header p { margin: 4px 0 0; color: #9ca3af; font-size: 12px; }
+  main { max-width: 1180px; margin: 24px auto; padding: 0 20px 60px; }
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+    padding: 20px 22px; margin-bottom: 20px; box-shadow: 0 1px 2px rgba(16,24,40,.04);
+  }
+  .card h2 { margin: 0 0 4px; font-size: 16px; }
+  .card .sub { color: var(--muted); font-size: 12px; margin: 0 0 16px; }
+  .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+  label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  select, input[type=text], input[type=number], textarea {
+    border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px;
+    font: inherit; background: #fff; color: var(--text);
+  }
+  textarea { width: 100%; min-height: 130px; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+  button {
+    background: var(--accent); color: #fff; border: 0; border-radius: 6px;
+    padding: 8px 16px; font: inherit; cursor: pointer;
+  }
+  button:hover { opacity: .9; }
+  button.ghost { background: #eef2ff; color: var(--accent); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 16px 0; }
+  .stat { background: #f9fafb; border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
+  .stat b { display: block; font-size: 22px; }
+  .stat span { color: var(--muted); font-size: 12px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 12px; }
+  th, td { text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { background: #f9fafb; color: var(--muted); font-weight: 600; }
+  code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+  .tag { display: inline-block; padding: 1px 7px; border-radius: 10px; font-size: 11px; }
+  .tag.ok { background: #dcfce7; color: var(--ok); }
+  .tag.err { background: #fee2e2; color: var(--err); }
+  .tag.warn { background: #fef3c7; color: var(--warn); }
+  .msg { margin-top: 12px; padding: 10px 12px; border-radius: 6px; font-size: 12px; white-space: pre-wrap; }
+  .msg.err { background: #fef2f2; color: #991b1b; }
+  .msg.ok { background: #f0fdf4; color: #166534; }
+  pre {
+    background: #f9fafb; border: 1px solid var(--border); border-radius: 6px;
+    padding: 14px; white-space: pre-wrap; word-break: break-word; font-size: 12px;
+  }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 10px; }
+  .providers { margin-top: 14px; }
+  .provider {
+    border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+    margin-bottom: 8px; display: grid; gap: 8px;
+    grid-template-columns: 130px 2fr 1.4fr 1fr 70px 60px;
+  }
+  .provider input[type=checkbox] { width: 16px; height: 16px; }
+  .note { font-size: 11px; color: var(--muted); grid-column: 1 / -1; }
+  @media (max-width: 900px) { .provider { grid-template-columns: 1fr 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Pin Contract Agent · 本地控制台</h1>
+  <p id="ver">加载中…</p>
+</header>
+<main>
+
+<section class="card">
+  <h2>1. 运行校验流水线</h2>
+  <p class="sub">冻结网表 → 静态校验 → 生成契约 → 生成自检固件。真值只来自网表 + 签核 + 知识库。</p>
+  <div class="row">
+    <div><label>样例板</label><select id="sample" style="min-width:260px"></select></div>
+    <div><label>签核人</label><input type="text" id="sign" value="web-user" style="width:140px"></div>
+    <div><label>覆盖率闸门</label><input type="number" id="mincov" value="0.9" min="0" max="1" step="0.05" style="width:90px"></div>
+    <button id="runBtn">运行</button>
+  </div>
+  <div id="runMsg"></div>
+  <div id="runResult"></div>
+</section>
+
+<section class="card">
+  <h2>2. 实测日志比对</h2>
+  <p class="sub">粘贴 ESP8266 串口输出的 JSON 行，与契约逐脚比对。缺失项按失败处理。</p>
+  <textarea id="log" placeholder='{"id":"U1.16","verdict":"PASS","detail":"toggle ok"}'></textarea>
+  <div class="row" style="margin-top:10px">
+    <div><label>板子标识</label><input type="text" id="board" value="ESP8266_NODEMCU" style="width:190px"></div>
+    <button id="cmpBtn">比对</button>
+  </div>
+  <div id="cmpMsg"></div>
+  <div id="cmpResult"></div>
+</section>
+
+<section class="card">
+  <h2>3. 模型 API 配置</h2>
+  <p class="sub">auto = 按优先级自动切换（429/5xx/网络错误自动跳下一个）；single = 只用指定端点。密钥只保存在本地，不回显。</p>
+  <div class="row">
+    <label><input type="radio" name="mode" value="auto" checked> 自动切换</label>
+    <label><input type="radio" name="mode" value="single"> 单选模式</label>
+    <div><label>单选端点</label><select id="selected"></select></div>
+    <button id="saveCfg" class="ghost">保存配置</button>
+    <button id="testLlm" class="ghost">测试连通</button>
+  </div>
+  <div class="providers" id="providers"></div>
+  <div id="cfgMsg"></div>
+  <p class="hint">端点与模型名以各平台控制台当前显示为准；免费额度会变动。请遵守各平台服务条款，不要把真实密钥提交到赛事包。</p>
+</section>
+
+<section class="card">
+  <h2>4. Agent 决策建议</h2>
+  <p class="sub">LLM 只做解释和编排建议，不修改冻结网表、知识库、expected.json 或比对结论。</p>
+  <button id="adviceBtn">基于最近一次运行结果生成建议</button>
+  <div id="adviceMsg"></div>
+  <pre id="advice"></pre>
+</section>
+
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let lastBuild = "";
+let cfgCache = null;
+
+function msg(id, text, kind) {
+  $(id).textContent = text || "";
+  $(id).className = text ? ("msg " + (kind || "ok")) : "";
+}
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, c => (
+    {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]
+  ));
+}
+async function api(path, body) {
+  const opt = body ? {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(body)
+  } : {};
+  const r = await fetch(path, opt);
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+  return d;
+}
+
+async function init() {
+  const s = await api("/api/status");
+  $("ver").textContent = "v" + s.version + " · 本地运行，数据不出机 · 127.0.0.1";
+  $("sample").innerHTML = s.samples.map(x =>
+    '<option value="' + esc(x.key) + '">' + esc(x.label) + "</option>").join("");
+  renderConfig(s.config);
+}
+
+function renderConfig(cfg) {
+  cfgCache = cfg;
+  document.querySelectorAll('input[name=mode]').forEach(r => { r.checked = r.value === cfg.mode; });
+  $("selected").innerHTML = cfg.providers.map(p =>
+    '<option value="' + esc(p.name) + '">' + esc(p.name) + "</option>").join("");
+  $("selected").value = cfg.selected || "";
+  $("providers").innerHTML = cfg.providers.map((p, i) =>
+    '<div class="provider">' +
+      '<div><label>名称</label><input type="text" data-i="' + i + '" data-k="name" value="' + esc(p.name) + '" style="width:100%"></div>' +
+      '<div><label>base_url</label><input type="text" data-i="' + i + '" data-k="base_url" value="' + esc(p.base_url) + '" style="width:100%"></div>' +
+      '<div><label>模型</label><input type="text" data-i="' + i + '" data-k="model" value="' + esc(p.model) + '" style="width:100%"></div>' +
+      '<div><label>API Key（' + esc(p.has_key ? "已配置" : "未配置") + '）</label><input type="text" data-i="' + i + '" data-k="api_key" value="' + esc(p.api_key_mask) + '" style="width:100%"></div>' +
+      '<div><label>优先级</label><input type="number" data-i="' + i + '" data-k="priority" value="' + esc(p.priority) + '" style="width:60px"></div>' +
+      '<div><label>启用</label><input type="checkbox" data-i="' + i + '" data-k="enabled" ' + (p.enabled ? "checked" : "") + '></div>' +
+      '<div class="note">' + esc(p.note || "") + "</div>" +
+    "</div>").join("");
+}
+
+function collectConfig() {
+  const providers = cfgCache.providers.map((old, i) => {
+    const out = {name: old.name};
+    document.querySelectorAll('[data-i="' + i + '"]').forEach(el => {
+      const k = el.dataset.k;
+      out[k] = el.type === "checkbox" ? el.checked : (k === "priority" ? Number(el.value) : el.value);
+    });
+    return out;
+  });
+  return {
+    mode: document.querySelector('input[name=mode]:checked').value,
+    selected: $("selected").value,
+    providers: providers
+  };
+}
+
+$("runBtn").onclick = async () => {
+  $("runBtn").disabled = true;
+  msg("runMsg", "运行中…");
+  $("runResult").innerHTML = "";
+  try {
+    const d = await api("/api/run", {
+      sample: $("sample").value, sign: $("sign").value, min_coverage: Number($("mincov").value)
+    });
+    lastBuild = d.build_dir;
+    const good = d.issues.errors === 0;
+    msg("runMsg", good ? "完成：静态校验 0 ERROR" : "完成：静态校验命中 " + d.issues.errors + " 条 ERROR", good ? "ok" : "err");
+    const cov = d.coverage || {};
+    $("runResult").innerHTML =
+      '<div class="grid">' +
+        '<div class="stat"><b>' + d.issues.errors + '</b><span>ERROR</span></div>' +
+        '<div class="stat"><b>' + d.issues.warnings + '</b><span>WARN</span></div>' +
+        '<div class="stat"><b>' + (cov.known || 0) + "/" + (cov.total || 0) + '</b><span>知识库覆盖</span></div>' +
+        '<div class="stat"><b>' + d.cases + '</b><span>自检用例</span></div>' +
+      "</div>" +
+      (d.issues.top.length ?
+        '<table><thead><tr><th>规则</th><th>位置</th><th>问题</th><th>依据</th></tr></thead><tbody>' +
+        d.issues.top.map(i => "<tr><td><span class='tag err'>" + esc(i.rule) + "</span></td><td>" + esc(i.location) +
+          "</td><td>" + esc(i.message) + "</td><td><code>" + esc(i.table_ref) + "</code></td></tr>").join("") +
+        "</tbody></table>" : "<p class='hint'>没有错误项。</p>") +
+      '<p class="hint">构建目录：<code>' + esc(d.build_dir) + "</code></p>";
+  } catch (e) { msg("runMsg", e.message, "err"); }
+  finally { $("runBtn").disabled = false; }
+};
+
+$("cmpBtn").onclick = async () => {
+  msg("cmpMsg", "比对中…");
+  $("cmpResult").innerHTML = "";
+  try {
+    const d = await api("/api/compare", {sample: $("sample").value, log: $("log").value, board: $("board").value});
+    msg("cmpMsg", "结论：" + (d.bad === 0 ? "全部一致" : d.bad + " 项不一致") + "（退出码 " + d.rc + "）", d.bad === 0 ? "ok" : "err");
+    $("cmpResult").innerHTML =
+      '<div class="grid"><div class="stat"><b>' + d.total + '</b><span>总项</span></div>' +
+      '<div class="stat"><b>' + d.bad + '</b><span>不一致</span></div></div>' +
+      (d.rows.length ? '<table><thead><tr><th>引脚</th><th>网络</th><th>期望</th><th>实测</th><th>状态</th></tr></thead><tbody>' +
+        d.rows.map(r => "<tr><td>" + esc(r.id) + "</td><td>" + esc(r.net) + "</td><td>" + esc(r.expected) +
+          "</td><td>" + esc(r.observed) + "</td><td><span class='tag " +
+          (r.status === "PASS" ? "ok" : "err") + "'>" + esc(r.status) + "</span></td></tr>").join("") +
+        "</tbody></table>" : "<p class='hint'>没有可展示的比对行。</p>") +
+      (d.report ? '<p class="hint">报告：<code>' + esc(d.report) + "</code></p>" : "");
+  } catch (e) { msg("cmpMsg", e.message, "err"); }
+};
+
+$("saveCfg").onclick = async () => {
+  try {
+    const d = await api("/api/config", {config: collectConfig()});
+    renderConfig(d.config);
+    msg("cfgMsg", "已保存到 config/model_api.json", "ok");
+  } catch (e) { msg("cfgMsg", e.message, "err"); }
+};
+
+$("testLlm").onclick = async () => {
+  msg("cfgMsg", "测试中，auto 模式会逐个尝试…");
+  try {
+    const d = await api("/api/llm-test", {message: "只回复 OK 两个字"});
+    msg("cfgMsg", "成功：" + d.provider + " / " + d.model + "\n" + d.reply +
+      (d.attempts.length ? "\n已跳过：" + d.attempts.map(a => a.provider).join(", ") : ""), "ok");
+  } catch (e) { msg("cfgMsg", e.message, "err"); }
+};
+
+$("adviceBtn").onclick = async () => {
+  if (!lastBuild) { msg("adviceMsg", "请先运行一次流水线", "err"); return; }
+  msg("adviceMsg", "正在生成建议…");
+  $("advice").textContent = "";
+  try {
+    const d = await api("/api/advice", {build_dir: lastBuild});
+    msg("adviceMsg", "端点：" + d.provider + " / " + d.model + " · 报告：" + d.report, "ok");
+    $("advice").textContent = d.text;
+  } catch (e) { msg("adviceMsg", e.message, "err"); }
+};
+
+init().catch(e => msg("ver", e.message, "err"));
+</script>
+</body>
+</html>

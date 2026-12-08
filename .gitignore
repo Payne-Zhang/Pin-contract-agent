@@ -1,0 +1,21 @@
+# 构建产物
+build/
+build_*/
+src/pin-contract-agent/build/
+src/pin-contract-agent/build_*/
+src/pin-contract-agent/reports/
+src/pin-contract-agent/wiki/
+
+# 交付包（大文件，不进 git）
+*.zip
+
+# 真实密钥（配置模板可进 git，实际 key 禁止提交）
+src/pin-contract-agent/config/model_api.local.json
+.env
+
+# 手册 PDF（版权原因不分发）
+docs/datasheets/
+
+# Python 缓存
+__pycache__/
+*.pyc
