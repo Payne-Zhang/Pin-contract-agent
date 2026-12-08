@@ -57,16 +57,18 @@ pipeline {
         stage('1. 变更检测（按路径条件执行）') {
             steps {
                 script {
-                    def changed = sh(
-                        script: """
-                            if [ -n "${env.GIT_PREVIOUS_COMMIT}" ] && [ "${env.GIT_PREVIOUS_COMMIT}" != "${env.GIT_COMMIT}" ]; then
-                                git diff --name-only ${env.GIT_PREVIOUS_COMMIT} ${env.GIT_COMMIT} || true
-                            else
-                                echo '(首次构建或无上一次提交，按全量处理)'
-                            fi
-                        """,
-                        returnStdout: true
-                    ).trim()
+                    def prev = env.GIT_PREVIOUS_COMMIT
+                    def curr = env.GIT_COMMIT
+                    def hasPrev = prev != null && prev?.trim() && prev != 'null' && prev != curr
+                    def changed
+                    if (hasPrev) {
+                        // 两个提交都来自 GitSCM，由 Jenkins 注入，非用户参数
+                        changed = sh(script: "git diff --name-only ${prev} ${curr} || true",
+                                     returnStdout: true).trim()
+                    } else {
+                        // 首次构建/新 job：必须跑全量，绝不能静默跳过
+                        changed = '(首次构建或无上一次提交，按全量处理)'
+                    }
                     env.CHANGED_FILES = changed
                     echo "变动文件:\n${changed}"
                     def hasTruthChange = (changed ==~ /(?s).*(device_library|mcu_af_table|netlist|\.enet|\.eprj3).*/)
