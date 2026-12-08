@@ -1,0 +1,85 @@
+# Jenkins 本地部署实测记录（路线 B）
+
+日期：2026-12-09
+目标：在本地 Windows 环境跑通「代码变更 → 自动触发 → 引脚契约校验 → 自检 → 比对」闭环。
+
+## 一、环境与资源
+
+| 项目 | 实际值 | 说明 |
+|---|---|---|
+| 操作系统 | Windows | Git Bash 作为流水线 shell |
+| JDK | Temurin 21.0.13.1 LTS（便携版，D:/jenkins/jdk21） | Jenkins 2.580.3 要求 Java 21+，JDK 17 会拒绝启动 |
+| Jenkins | 2.580.3 LTS war（D:/jenkins/jenkins.war） | 仅监听 127.0.0.1:8080 |
+| JENKINS_HOME | D:/jenkins/home | C 盘空间紧张，主目录放 D 盘 |
+| 堆参数 | `-Xms512m -Xmx1500m -XX:MaxMetaspaceSize=384m` | 推荐档；实测 Jenkins 进程约 640MB |
+| Python | 3.13.14 | CLI 在 `src/pin-contract-agent/` 下运行 |
+| C 编译器 | 无 gcc / MinGW | 已改用 Python 等价 mock HAL，不依赖 C 编译器 |
+| 内存结论 | 最低 4GB / 推荐 8GB / 宽裕 16GB | 本机 16GB，余量充足；云 API 不占本地内存 |
+
+## 二、安装与启动要点（踩坑记录）
+
+1. **JDK 版本**：war 最新版要求 Java 21；JDK 17 启动时直接报 `older than the minimum required version (Java 21)`。
+2. **下载源**：Adoptium 官方 API 走代理极慢（7 分钟 17MB），改用清华镜像 `mirrors.tuna.tsinghua.edu.cn/Adoptium/21/...` 约 1 分钟完成。
+3. **choco 代理 bug**：系统同时存在 `HTTPS_PROXY` 与 `https_proxy`，PowerShell 字典大小写冲突导致 choco 安装失败。最终放弃 choco，采用便携版解压。
+4. **setup wizard**：用 `-Djenkins.install.runSetupWizard=false` 跳过；另用 `init.groovy.d/00-security.groovy` 配置 UNSECURED + Jenkins URL（仅限本机监听）。
+5. **CLI 403**：需在 init 脚本里调用 `JenkinsLocationConfiguration.get().setUrl(...)`，否则 CLI 握手被拒。CLI 用 `-webSocket` 模式。
+6. **本地 Git checkout**：GitSCM 默认拒绝本地路径仓库，启动参数加 `-Dhudson.plugins.git.GitSCM.ALLOW_LOCAL_CHECKOUT=true`。
+7. **插件**：war 默认无插件，CLI 安装 `workflow-aggregator git junit timestamper`（含依赖共 68 个 jpi）。
+8. **gcc 替代**：`scripts/mock_selftest.py` 严格照搬 `firmware/mock/hal_mock.c` 的 pin_hash 与判定逻辑，读取生成器产出的 `board_pins.c` 探针表（不是 expected.json），避免自证循环；支持 `--inject-fault`。
+
+## 三、构建结果
+
+Job：`io-test-agent`（Pipeline script from SCM，脚本路径 `src/pin-contract-agent/jenkins/Jenkinsfile.local`）
+参数：`NETLIST=esp8266_fixed_netlist.json`、`SIGNER=爽哥`、`BOARD=REV_A`、`USE_MOCK_HAL=true`、`RUN_AI_EXTRAS=false`
+
+| 构建号 | 结果 | 说明 |
+|---|---|---|
+| #1 | FAILURE | 本地 Git checkout 被拒；post 段 `PKG` 变量解析失败 |
+| #2 | SUCCESS（假绿灯） | 变更检测把 `null` 当 commit，所有核心 stage 被跳过 —— 已修复 |
+| #3 | FAILURE | 新 workspace 缺 `reports/` 目录；junit 无报告误报配置错误 |
+| #4 | **SUCCESS** | 全阶段跑通，结论 PASS |
+
+构建 #4 控制台关键输出：
+
+```
+静态校验：esp8266_fixed_netlist.json (42 脚)
+知识库覆盖：42/42 (100.0%)   ERROR 0 / WARN 0
+引脚契约已生成：42 条
+比对：期望 3 项，板子上报 3 项
+PASS 3 / FAIL 0 / MISSING 0 / EXTRA 0   结论：PASS
+```
+
+产物：`D:/jenkins/home/jobs/io-test-agent/workspace/src/pin-contract-agent/reports/` 下有
+`serial.log`、`io_test_report.md`、`junit.xml`、`diff.json`，均已在 Jenkins 归档。
+
+## 四、自动触发
+
+Jenkinsfile 内 `triggers { pollSCM('H/5 * * * *') }` 已写入 Job 配置并生效：
+
+```
+<hudson.triggers.SCMTrigger><spec>H/5 * * * *</spec></hudson.triggers.SCMTrigger>
+```
+
+本地仓库 `io-test-agent/` 已初始化 git 并提交基线。修改 `pincontract/`、`webgui/`、`tests/`、`firmware/`、`jenkins/` 或网表/知识库文件后提交，5 分钟内自动触发构建；变更检测按路径决定是否跑真值流水线。
+
+## 五、真值边界（未改变）
+
+- 冻结网表必须签核（SIGNER 非空），`check` 失败直接让流水线失败，不加 `|| true`。
+- AI 扩展默认关闭；无 API key 时不会把构建标 unstable。
+- mock 自检只验证「生成 → 采集 → 比对」链路，**不代表板级实测**。板级结论以 `docs/ESP8266_真机实测记录.md` 为准。
+
+## 六、重启方式
+
+```bash
+bash scripts/start_jenkins_local.sh
+```
+
+浏览器打开 `http://127.0.0.1:8080`，进入 `io-test-agent` → Build with Parameters。
+Jenkins 命令行（WebSocket 模式）：
+
+```bash
+JAVA="D:/jenkins/jdk21/bin/java.exe"; JAR="D:/jenkins/jenkins-cli.jar"; S="http://127.0.0.1:8080"
+"$JAVA" -jar "$JAR" -s "$S" -webSocket build io-test-agent -f -v \
+  -p NETLIST=data/samples/esp8266_fixed_netlist.json -p SIGNER=爽哥 \
+  -p BOARD=REV_A -p USE_MOCK_HAL=true -p RUN_AI_EXTRAS=false
+```
