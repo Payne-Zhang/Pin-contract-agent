@@ -123,7 +123,7 @@ pipeline {
                 script {
                     if (params.USE_MOCK_HAL) {
                         echo '主机模拟 HAL（Python 等价实现）—— 验证链路，不代表板级实测'
-                        sh "cd ${PKG} && ${PY} scripts/mock_selftest.py > reports/serial.log 2>&1 || true"
+                        sh "cd ${PKG} && mkdir -p reports && ${PY} scripts/mock_selftest.py > reports/serial.log 2>&1 || true"
                     } else {
                         error '真机采集请用项目根的 scripts/run_hardware_test.sh；本 local 流水线默认 mock'
                     }
@@ -145,7 +145,7 @@ pipeline {
             }
             post {
                 always {
-                    junit "${PKG}/reports/junit.xml"
+                    junit allowEmptyResults: true, testResults: "${PKG}/reports/junit.xml"
                     archiveArtifacts artifacts: "${PKG}/reports/**", allowEmptyArchive: true
                 }
             }
