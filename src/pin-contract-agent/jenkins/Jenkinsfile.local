@@ -1,0 +1,179 @@
+/* 本机 Windows + Git Bash 适配版流水线。
+ *
+ * 原 Jenkinsfile 是赛事提交版（路径按「仓库根=包根」假设），本文件不动它。
+ * 本机仓库根是 io-test-agent/，Python 包在 src/pin-contract-agent/，
+ * 且本机暂无模型 API key（路线 A 未跑），故做三处适配：
+ *   1) 所有命令先 cd 到 PKG 目录，PYTHONPATH 指向它；
+ *   2) 本机无 C 编译器，mock 阶段改用 Python 等价实现（不再依赖 gcc/MinGW）；
+ *   3) RUN_AI_EXTRAS 默认 false（无 key 时不让 AI stage 把构建标 unstable）。
+ *
+ * 真值边界与原版完全一致：freeze 必须签核、check 失败不吞、AI 只写草稿。
+ * 用户明天配好 key 后，把 RUN_AI_EXTRAS 勾上即可跑 AI 三条（需求 1/2/4）。
+ */
+pipeline {
+    agent any
+
+    parameters {
+        string(name: 'NETLIST', defaultValue: 'data/samples/esp8266_fixed_netlist.json',
+               description: '网表文件（相对 src/pin-contract-agent）')
+        string(name: 'SIGNER', defaultValue: '爽哥',
+               description: '网表签核人，禁止留空')
+        string(name: 'BOARD', defaultValue: 'REV_A', description: '板子标识')
+        booleanParam(name: 'USE_MOCK_HAL', defaultValue: true,
+                     description: '主机模拟 HAL（无板/无串口时验证链路，非板级实测）')
+        booleanParam(name: 'RUN_AI_EXTRAS', defaultValue: false,
+                     description: 'AI 扩展（需先填 config/model_api.json 的 key）')
+    }
+
+    triggers {
+        pollSCM('H/5 * * * *')
+    }
+
+    environment {
+        PKG = 'src/pin-contract-agent'
+        PY = 'python'
+        PYTHONPATH = "${WORKSPACE}/src/pin-contract-agent"
+            JAVA_OPTS = '-Xms512m -Xmx1500m -XX:MaxMetaspaceSize=384m'
+        PYTHONUNBUFFERED = '1'
+    }
+
+    options {
+        timestamps()
+        buildDiscarder(logRotator(numToKeepStr: '30'))
+        disableConcurrentBuilds()
+        timeout(time: 25, unit: 'MINUTES')
+    }
+
+    stages {
+        stage('0. 环境与资源') {
+            steps {
+                sh "${PY} --version"
+                sh "cd ${PKG} && ${PY} -m pincontract.cli --version"
+                echo "构建号 ${env.BUILD_NUMBER} / 触发者 ${env.BUILD_CAUSE ?: '定时或 webhook'}"
+                echo "串口模式: ${params.USE_MOCK_HAL ? 'MOCK' : '真机'}"
+            }
+        }
+
+        stage('1. 变更检测（按路径条件执行）') {
+            steps {
+                script {
+                    def changed = sh(
+                        script: """
+                            if [ -n "${env.GIT_PREVIOUS_COMMIT}" ] && [ "${env.GIT_PREVIOUS_COMMIT}" != "${env.GIT_COMMIT}" ]; then
+                                git diff --name-only ${env.GIT_PREVIOUS_COMMIT} ${env.GIT_COMMIT} || true
+                            else
+                                echo '(首次构建或无上一次提交，按全量处理)'
+                            fi
+                        """,
+                        returnStdout: true
+                    ).trim()
+                    env.CHANGED_FILES = changed
+                    echo "变动文件:\n${changed}"
+                    def hasTruthChange = (changed ==~ /(?s).*(device_library|mcu_af_table|netlist|\.enet|\.eprj3).*/)
+                    def hasCodeChange = (changed ==~ /(?s).*(pincontract\/|webgui\/|tests\/|firmware\/|jenkins\/).*/)
+                    def isFirstBuild = changed.contains('首次构建')
+                    env.RUN_TRUTH_PIPELINE = (hasTruthChange || hasCodeChange || isFirstBuild) ? 'true' : 'false'
+                    echo "是否跑真值流水线: ${env.RUN_TRUTH_PIPELINE}"
+                }
+            }
+        }
+
+        stage('2. 网表冻结（人签核）') {
+            when { expression { env.RUN_TRUTH_PIPELINE == 'true' } }
+            steps {
+                script {
+                    if (!params.SIGNER?.trim()) {
+                        error 'SIGNER 不能为空 —— 未签核的网表不具备真值效力'
+                    }
+                }
+                sh "cd ${PKG} && ${PY} -m pincontract.cli freeze --input \"${params.NETLIST}\" --sign \"${params.SIGNER}\""
+            }
+        }
+
+        stage('3. 静态校验') {
+            when { expression { env.RUN_TRUTH_PIPELINE == 'true' } }
+            steps {
+                // check 失败 = 流水线失败，绝不加 || true
+                sh "cd ${PKG} && ${PY} -m pincontract.cli check --min-coverage 0.9"
+            }
+        }
+
+        stage('4. 生成引脚契约') {
+            when { expression { env.RUN_TRUTH_PIPELINE == 'true' } }
+            steps {
+                sh "cd ${PKG} && ${PY} -m pincontract.cli contract"
+            }
+        }
+
+        stage('5. 生成自检固件（host mock，无 gcc 依赖）') {
+            when { expression { env.RUN_TRUTH_PIPELINE == 'true' } }
+            steps {
+                sh "cd ${PKG} && ${PY} -m pincontract.cli firmware"
+                // 本机无 gcc/MinGW：Python mock HAL 执行同一张探针表，并做语法检查。
+                sh "cd ${PKG} && ${PY} -m py_compile scripts/mock_selftest.py"
+                echo '本机无 C 编译器：以 Python 等价 mock 替代 gcc 编译，不冒充板级实测'
+            }
+        }
+
+        stage('6. 采集（mock 或真机）') {
+            when { expression { env.RUN_TRUTH_PIPELINE == 'true' } }
+            steps {
+                script {
+                    if (params.USE_MOCK_HAL) {
+                        echo '主机模拟 HAL（Python 等价实现）—— 验证链路，不代表板级实测'
+                        sh "cd ${PKG} && ${PY} scripts/mock_selftest.py > reports/serial.log 2>&1 || true"
+                    } else {
+                        error '真机采集请用项目根的 scripts/run_hardware_test.sh；本 local 流水线默认 mock'
+                    }
+                }
+            }
+        }
+
+        stage('7. 比对：实测 vs 契约') {
+            when { expression { env.RUN_TRUTH_PIPELINE == 'true' } }
+            steps {
+                sh """
+                    cd ${PKG}
+                    ${PY} -m pincontract.cli compare \\
+                      --log reports/serial.log \\
+                      --board "${params.BOARD}" \\
+                      --build-number ${env.BUILD_NUMBER} \\
+                      --git-commit "${env.GIT_COMMIT ?: 'unknown'}"
+                """
+            }
+            post {
+                always {
+                    junit "${PKG}/reports/junit.xml"
+                    archiveArtifacts artifacts: "${PKG}/reports/**", allowEmptyArchive: true
+                }
+            }
+        }
+
+        stage('8. AI 扩展（草稿，非真值）') {
+            when { expression { params.RUN_AI_EXTRAS && env.RUN_TRUTH_PIPELINE == 'true' } }
+            steps {
+                script {
+                    try {
+                        sh "cd ${PKG} && ${PY} -m pincontract.cli wiki"
+                        sh "cd ${PKG} && ${PY} -m pincontract.cli review --input ../../eda/esp12f-dev/PCA-ESP12F-DEV.eprj3"
+                        sh "cd ${PKG} && ${PY} -m pincontract.cli gentest"
+                        sh "cd ${PKG} && ${PY} -m pincontract.cli jenkins-gen"
+                        sh "cd ${PKG} && ${PY} -m pincontract.cli advice --build build"
+                    } catch (Exception e) {
+                        echo "AI 扩展步骤失败（不影响主校验结论）: ${e}"
+                        unstable('AI 扩展步骤失败，主流水线校验结论仍有效')
+                    }
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            echo "结论见 ${PKG}/reports/io_test_report.md；AI 草稿见 ${PKG}/reports/ai_*/"
+        }
+        failure {
+            echo '流水线失败 —— 先看 build/issues.md（设计错误）与 reports/io_test_report.md（实测不一致）'
+        }
+    }
+}
