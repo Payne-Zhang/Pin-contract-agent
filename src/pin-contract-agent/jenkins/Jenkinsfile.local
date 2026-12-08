@@ -170,7 +170,7 @@ pipeline {
 
     post {
         always {
-            echo "结论见 ${PKG}/reports/io_test_report.md；AI 草稿见 ${PKG}/reports/ai_*/"
+            echo "结论见 ${env.PKG}/reports/io_test_report.md；AI 草稿见 ${env.PKG}/reports/ai_*/"
         }
         failure {
             echo '流水线失败 —— 先看 build/issues.md（设计错误）与 reports/io_test_report.md（实测不一致）'
