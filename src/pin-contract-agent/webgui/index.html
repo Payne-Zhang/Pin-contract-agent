@@ -528,11 +528,15 @@ $("reviewBtn").onclick = async () => {
 };
 
 $("gentestBtn").onclick = async () => {
-  aiStart("AI 正在生成测试草稿（20~60 秒）…");
+  aiStart("AI 正在生成测试草稿（含自动自测，20~90 秒）…");
   try {
     const d = await api("/api/ai/gentest", {sample: $("gentestSample").value});
+    const st = d.selftest || {};
+    const badge = st.skipped ? "未自测（无 pytest）"
+      : (st.ok ? "自测通过 " + st.passed + "/" + (st.passed + st.failed)
+               : "自测未通过 " + st.passed + " 通过 / " + st.failed + " 失败");
     aiOk("契约输入：" + d.used_contract + " · 端点：" + d.provider + " / " + d.model +
-         " · 草稿：" + d.report, d.code);
+         " · 轮次：" + (d.rounds || 1) + " · " + badge + " · 草稿：" + d.report, d.code);
   } catch (e) { aiFail(e); }
 };
 

@@ -142,7 +142,7 @@ def generate_advice(
     """生成建议。唯一写出的文件是 reports/agent_advice.md。"""
     build_dir = Path(build_dir)
     context = collect_context(build_dir, reports_dir)
-    result = chat(build_messages(context), config_path=config_path)
+    result = chat(build_messages(context), config_path=config_path, timeout=180.0, max_tokens=3000)
 
     target_dir = Path(out_dir) if out_dir else (Path(reports_dir) if reports_dir else build_dir.parent / "reports")
     target_dir.mkdir(parents=True, exist_ok=True)

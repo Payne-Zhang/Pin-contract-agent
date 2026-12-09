@@ -58,21 +58,42 @@ def _doc(node: ast.AST) -> str:
     return (ast.get_docstring(node) or "").strip()
 
 
+def _ann(arg: ast.arg, default: ast.expr | None = None) -> str:
+    """渲染单个参数：名字: 类型 = 默认值。
+
+    参数类型必须带上——AI 生成测试时最容易犯的错就是照着函数名瞎猜参数类型
+    （例如把 Observation 对象当成 dict 传），签名里没有注解就只能靠猜。
+    """
+    text = arg.arg
+    if arg.annotation is not None:
+        try:
+            text += ": " + ast.unparse(arg.annotation)
+        except Exception:  # noqa: BLE001
+            pass
+    if default is not None:
+        try:
+            text += " = " + ast.unparse(default)
+        except Exception:  # noqa: BLE001
+            text += " = ..."
+    return text
+
+
 def _arg_sig(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
     a = fn.args
+    # defaults 对齐到 args 尾部
+    pos = list(a.posonlyargs) + list(a.args)
+    defaults: list[ast.expr | None] = [None] * (len(pos) - len(a.defaults)) + list(a.defaults)
     parts: list[str] = []
-    for arg in a.posonlyargs:
-        parts.append(arg.arg)
-    for arg in a.args:
-        parts.append(arg.arg)
+    for arg, dflt in zip(pos, defaults):
+        parts.append(_ann(arg, dflt))
     if a.vararg:
-        parts.append("*" + a.vararg.arg)
+        parts.append("*" + _ann(a.vararg))
     elif a.kwonlyargs:
         parts.append("*")
-    for arg in a.kwonlyargs:
-        parts.append(arg.arg)
+    for arg, dflt in zip(a.kwonlyargs, a.kw_defaults):
+        parts.append(_ann(arg, dflt))
     if a.kwarg:
-        parts.append("**" + a.kwarg.arg)
+        parts.append("**" + _ann(a.kwarg))
     return ", ".join(parts)
 
 
@@ -112,7 +133,7 @@ def parse_py_module(path: Path, root: Path) -> dict[str, Any]:
                 continue
             functions.append({
                 "name": node.name,
-                "signature": f"{_arg_sig(node)} -> {_returns(node)}".strip(),
+                "signature": f"({_arg_sig(node)}) -> {_returns(node)}".strip(),
                 "doc": _doc(node)[:400],
                 "line": node.lineno,
             })
@@ -124,7 +145,7 @@ def parse_py_module(path: Path, root: Path) -> dict[str, Any]:
                         continue
                     methods.append({
                         "name": m.name,
-                        "signature": f"{_arg_sig(m)} -> {_returns(m)}".strip(),
+                        "signature": f"({_arg_sig(m)}) -> {_returns(m)}".strip(),
                         "doc": _doc(m)[:300],
                         "line": m.lineno,
                     })
@@ -214,7 +235,7 @@ def render_md(trees: list[dict[str, Any]], source_label: str) -> str:
                 L.append(m["module_doc"].split("\n")[0])
                 L.append("")
             for fn in m["functions"]:
-                L.append(f"- `def {fn['name']}({fn['signature']})` — L{fn['line']}")
+                L.append(f"- `def {fn['name']}{fn['signature']}` — L{fn['line']}")
                 if fn["doc"]:
                     L.append(f"    {fn['doc'].split(chr(10))[0]}")
             for cls in m["classes"]:
@@ -222,7 +243,7 @@ def render_md(trees: list[dict[str, Any]], source_label: str) -> str:
                 if cls["doc"]:
                     L.append(f"    {cls['doc'].split(chr(10))[0]}")
                 for meth in cls["methods"]:
-                    L.append(f"    - `.{meth['name']}({meth['signature']})` — L{meth['line']}")
+                    L.append(f"    - `.{meth['name']}{meth['signature']}` — L{meth['line']}")
             L.append("")
         if t.get("internal_deps"):
             L.append("**内部依赖（import）：**")

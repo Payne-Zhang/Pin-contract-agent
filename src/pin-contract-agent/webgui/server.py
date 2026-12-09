@@ -267,6 +267,9 @@ def ai_gentest(sample: str) -> dict[str, Any]:
         "provider": out["provider"],
         "model": out["model"],
         "attempts": out["attempts"],
+        "selftest": out.get("selftest", {}),
+        "selftest_summary": out.get("selftest_summary", ""),
+        "rounds": out.get("rounds", 1),
     }
 
 
@@ -417,7 +420,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "config": public_config(fresh)})
             elif path == "/api/llm-test":
                 msg = str(body.get("message") or "回复 OK 两个字即可")
-                result = chat([{"role": "user", "content": msg}])
+                result = chat([{"role": "user", "content": msg}], timeout=60.0, max_tokens=256)
                 self._json({
                     "provider": result.provider,
                     "model": result.model,

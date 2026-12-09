@@ -20,3 +20,5 @@ docs/datasheets/
 # Python 缓存
 __pycache__/
 *.pyc
+src/pin-contract-agent/config/model_api.json
+src/pin-contract-agent/config/model_api.local.json

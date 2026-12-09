@@ -311,10 +311,22 @@ def chat(
     messages: list[dict[str, str]],
     cfg: dict[str, Any] | None = None,
     config_path: Path | str | None = None,
+    timeout: float | None = None,
+    max_tokens: int | None = None,
+    exclude: list[str] | None = None,
 ) -> ChatResult:
-    """发一条对话。auto 模式自动 fallback；single 模式只用一个端点。"""
+    """发一条对话。auto 模式自动 fallback；single 模式只用一个端点。
+
+    timeout / max_tokens 用于按任务覆盖：短问答走配置默认值，
+    引脚审查、测试代码生成这类长输出任务必须给更宽的预算，
+    否则会在 20 秒读超时上被判成"端点失败"。
+    """
     cfg = cfg if cfg is not None else load_config(config_path)
-    req_cfg = cfg.get("request") or {}
+    req_cfg = dict(cfg.get("request") or {})
+    if timeout is not None:
+        req_cfg["timeout"] = float(timeout)
+    if max_tokens is not None:
+        req_cfg["max_tokens"] = int(max_tokens)
     mode = str(cfg.get("mode", "auto")).lower()
     providers = [p for p in cfg.get("providers", []) if p.get("enabled", True)]
 
@@ -325,6 +337,12 @@ def chat(
             raise AllProvidersFailed(f"single 模式下没有可用端点（selected={selected}）")
     else:
         providers = sorted(providers, key=lambda p: int(p.get("priority", 99)))
+
+    if exclude:
+        blocked = {n for n in exclude}
+        kept = [p for p in providers if str(p.get("name")) not in blocked]
+        # 全被排除时不要空转，退回到完整列表
+        providers = kept or providers
 
     attempts: list[dict[str, str]] = []
     for p in providers:

@@ -593,8 +593,14 @@ def test_ai_review_reads_eprj3_without_touching_truth() -> None:
         print("  T16 跳过：无真实 EDA 网表")
         return
     prior = (eda_dir / "netlist.json").read_bytes()
-    fake = ChatResult(text="疑点：无明显问题\n以上为 AI 审查意见，非真值，需人工复核",
-                      provider="mock", model="mock-model")
+    fake = ChatResult(
+        text=(
+            "1. 【位置 U1.4】【疑点：该脚未连接】【建议核查：确认是否为预留脚】【严重度：低】\n"
+            "以上为 AI 审查意见，非真值，需人工复核"
+        ),
+        provider="mock",
+        model="mock-model",
+    )
     with tempfile.TemporaryDirectory() as td:
         with patch("pincontract.aiwork.chat", return_value=fake):
             out = review_pins(eda_dir / "PCA-ESP12F-DEV.eprj3", AF, out_dir=Path(td))
