@@ -707,6 +707,19 @@ def test_provider_probe_distinguishes_rate_limit() -> None:
     print("  T19 通过：429 判为限流（密钥有效），401 判为失败，不混淆")
 
 
+def test_duplicate_launch_is_not_an_error() -> None:
+    """T20：重复启动应提示「已在运行」并正常返回，不该报端口错误/崩掉。
+
+    Windows 的 SO_REUSEADDR 允许两进程占同一端口，只靠 bind 报错拦不住重复启动，
+    所以 main() 必须先探活；这条测试锁住那个行为。
+    """
+    from webgui import server as webgui_server
+
+    with patch.object(webgui_server, "already_running", return_value="0.6.0"):
+        webgui_server.main()  # 应立刻返回：既不抛异常，也不真的起服务
+    print("  T20 通过：重复启动被友好拦下（退出码 0，不起第二个实例）")
+
+
 # ---------------------------------------------------------------- runner
 
 def main() -> int:
@@ -732,6 +745,7 @@ def main() -> int:
         test_ai_generated_tests_are_guarded_and_draft_only,
         test_ai_jenkinsfile_draft_preserves_gates,
         test_provider_probe_distinguishes_rate_limit,
+        test_duplicate_launch_is_not_an_error,
     ]
     failed = 0
     print(f"运行 {len(tests)} 个测试案例\n")

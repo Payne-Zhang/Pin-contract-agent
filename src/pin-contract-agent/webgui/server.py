@@ -17,6 +17,7 @@ import os
 import subprocess
 import sys
 import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -457,9 +458,34 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": f"{type(exc).__name__}: {exc}"}, 500)
 
 
+def already_running(port: int) -> str | None:
+    """端口上已有本程序在跑就返回它的版本号；探测不到（端口空闲或被别人占）返回 None。"""
+    try:
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/api/status", timeout=2
+        ) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        version = str(data.get("version", ""))
+        return version or "unknown"
+    except Exception:  # noqa: BLE001 - 探测失败一律视为「不是我们」
+        return None
+
+
 def main() -> None:
     port = int(os.environ.get("PCA_WEB_PORT", "8765"))
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    # 先探活再 bind：Windows 的 SO_REUSEADDR 允许两个进程占同一端口，
+    # 只靠 bind 报错拦不住重复启动，会变成两个实例抢连接。
+    ver = already_running(port)
+    if ver is not None:
+        print(f"端口 {port} 上已有 WebGUI 在运行（v{ver}），无需重复启动。")
+        print(f"直接打开： http://127.0.0.1:{port}/")
+        return
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    except OSError as exc:
+        print(f"端口 {port} 被其他程序占用：{exc}")
+        print("换个端口：PCA_WEB_PORT=9000 python webgui/server.py")
+        raise SystemExit(1) from exc
     print(f"Pin Contract Agent Web GUI  v{__version__}")
     print(f"打开浏览器： http://127.0.0.1:{port}")
     print("按 Ctrl+C 停止")
