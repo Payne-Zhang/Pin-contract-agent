@@ -26,13 +26,21 @@ sys.path.insert(0, str(ROOT))
 
 from pincontract import __version__  # noqa: E402
 from pincontract.advice import generate_advice  # noqa: E402
+from pincontract.aiwork import (  # noqa: E402
+    generate_jenkins,
+    generate_tests,
+    review_pins,
+)
 from pincontract.apihub import (  # noqa: E402
     AllProvidersFailed,
     chat,
+    default_config,
     load_config,
+    mask_key,
     public_config,
     save_config,
 )
+from pincontract.wiki import build_wiki  # noqa: E402
 
 SAMPLES: dict[str, dict[str, str]] = {
     "esp8266_fixed": {
@@ -63,8 +71,20 @@ SAMPLES: dict[str, dict[str, str]] = {
 
 BUILD_ROOT = ROOT / "build_web"
 REPORTS_ROOT = ROOT / "reports_web"
+AI_REPORTS = REPORTS_ROOT / "ai"
+WIKI_DIR = ROOT / "wiki"
 INDEX = Path(__file__).resolve().parent / "index.html"
 ENV = {**os.environ, "PYTHONPATH": str(ROOT)}
+
+# AI 审查引脚表的输入白名单：真实 .eprj3 工程 + 全部样例网表。
+# 不接受任意路径，避免网页变成任意文件读取器。
+REVIEW_TARGETS: dict[str, dict[str, str]] = {
+    "esp12f_eprj3": {
+        "label": "ESP-12F 真实工程 .eprj3（优先解析原理图）",
+        "input": "../../eda/esp12f-dev/PCA-ESP12F-DEV.eprj3",
+    },
+    **{k: {"label": v["label"], "input": v["input"]} for k, v in SAMPLES.items()},
+}
 
 
 def _read_json(path: Path) -> Any | None:
@@ -177,6 +197,88 @@ def run_compare(sample: str, log_text: str, board: str) -> dict[str, Any]:
     }
 
 
+def _rel(p: Any) -> str:
+    """把绝对路径转成相对项目根的路径，便于在网页上直接显示。"""
+    try:
+        return str(Path(str(p)).resolve().relative_to(ROOT))
+    except (ValueError, OSError):
+        return str(p)
+
+
+def ai_wiki() -> dict[str, Any]:
+    """需求3 的前置：扫描源码树，产出供 AI 使用的 wiki。纯 AST，不调模型。"""
+    result = build_wiki([ROOT], out_dir=WIKI_DIR)
+    return {
+        "module_count": result["module_count"],
+        "json": _rel(result["json"]),
+        "md": _rel(result["md"]),
+        "trees": [
+            {
+                "label": t["label"],
+                "module_count": t["module_count"],
+                "modules": [
+                    {"path": m["path"], "classes": len(m.get("classes") or []),
+                     "functions": len(m.get("functions") or [])}
+                    for m in (t.get("modules") or [])[:40]
+                ],
+            }
+            for t in result["trees"]
+        ],
+    }
+
+
+def ai_review(target: str) -> dict[str, Any]:
+    """需求1：AI 根据 .eprj3 检查引脚表。产物只写 reports_web/ai/review/。"""
+    if target not in REVIEW_TARGETS:
+        raise ValueError(f"未知审查目标: {target}")
+    meta = REVIEW_TARGETS[target]
+    src = (ROOT / meta["input"]).resolve()
+    if not src.exists():
+        raise RuntimeError(f"输入不存在: {src}")
+    out = review_pins(src, out_dir=AI_REPORTS / "review")
+    return {
+        "target": meta["label"],
+        "source": out["table"]["source"],
+        "device_count": out["table"]["device_count"],
+        "pin_count": out["table"]["pin_count"],
+        "text": out["text"],
+        "report": _rel(out["report"]),
+        "provider": out["provider"],
+        "model": out["model"],
+        "attempts": out["attempts"],
+    }
+
+
+def ai_gentest(sample: str) -> dict[str, Any]:
+    """需求2：AI 基于代码树 wiki 生成 pytest 草稿。语法自检不过就报错，不落盘。"""
+    contract = None
+    if sample:
+        cand = BUILD_ROOT / sample / "pin_contract.json"
+        if cand.is_file():
+            contract = cand
+    out = generate_tests(contract_path=contract, out_dir=AI_REPORTS / "tests")
+    return {
+        "used_contract": _rel(contract) if contract else "(无，仅基于 wiki)",
+        "report": _rel(out["report"]),
+        "code": out["code"],
+        "provider": out["provider"],
+        "model": out["model"],
+        "attempts": out["attempts"],
+    }
+
+
+def ai_jenkins() -> dict[str, Any]:
+    """需求4：AI 生成 Jenkinsfile 草稿。绝不覆盖 jenkins/Jenkinsfile。"""
+    out = generate_jenkins(out_dir=AI_REPORTS / "jenkins")
+    return {
+        "report": _rel(out["report"]),
+        "code": out["code"],
+        "provider": out["provider"],
+        "model": out["model"],
+        "attempts": out["attempts"],
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "PinContractWeb/0.4"
 
@@ -211,6 +313,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({
                     "version": __version__,
                     "samples": [{"key": k, "label": v["label"]} for k, v in SAMPLES.items()],
+                    "review_targets": [{"key": k, "label": v["label"]} for k, v in REVIEW_TARGETS.items()],
                     "config": public_config(load_config()),
                 })
             elif path == "/api/config":
@@ -245,17 +348,31 @@ class Handler(BaseHTTPRequestHandler):
                 merged: list[dict[str, Any]] = []
                 for p in incoming.get("providers", []):
                     name = str(p.get("name", ""))
-                    item = dict(old.get(name, {}))
-                    item.update({k: v for k, v in p.items() if k != "api_key"})
-                    # 掩码值代表"不修改"，避免把 **** 写回配置
-                    key = str(p.get("api_key", ""))
-                    if key and "★" not in key and "*" not in key:
+                    if not name:
+                        continue
+                    prev = dict(old.get(name, {}))
+                    item = {**prev, **{k: v for k, v in p.items() if k != "api_key"}}
+                    item["name"] = name
+                    # 掩码/占位符代表「不修改」，避免把 **** 或 "(未配置)" 写回配置
+                    key = str(p.get("api_key", "")).strip()
+                    prev_mask = mask_key(str(prev.get("api_key", "")))
+                    if key and key != prev_mask and key != "(未配置)" and "*" not in key and "★" not in key:
                         item["api_key"] = key
                     merged.append(item)
                 if merged:
                     cfg["providers"] = merged
                 save_config(cfg)
                 self._json({"ok": True, "config": public_config(cfg)})
+            elif path == "/api/config/reset":
+                # 恢复默认端点列表，但保留同名端点已保存的密钥
+                fresh = default_config()
+                prev = {p.get("name"): p.get("api_key", "") for p in load_config().get("providers", [])}
+                for p in fresh["providers"]:
+                    if prev.get(p["name"]):
+                        p["api_key"] = prev[p["name"]]
+                fresh["selected"] = fresh["providers"][0]["name"] if fresh["providers"] else ""
+                save_config(fresh)
+                self._json({"ok": True, "config": public_config(fresh)})
             elif path == "/api/llm-test":
                 msg = str(body.get("message") or "回复 OK 两个字即可")
                 result = chat([{"role": "user", "content": msg}])
@@ -271,10 +388,18 @@ class Handler(BaseHTTPRequestHandler):
                     REPORTS_ROOT,
                 )
                 self._json(out)
+            elif path == "/api/ai/wiki":
+                self._json(ai_wiki())
+            elif path == "/api/ai/review":
+                self._json(ai_review(str(body.get("target", ""))))
+            elif path == "/api/ai/gentest":
+                self._json(ai_gentest(str(body.get("sample", ""))))
+            elif path == "/api/ai/jenkins":
+                self._json(ai_jenkins())
             else:
                 self._json({"error": "not found"}, 404)
         except AllProvidersFailed as exc:
-            self._json({"error": f"所有模型端点失败：{exc}"}, 502)
+            self._json({"error": str(exc)}, 502)
         except (ValueError, RuntimeError) as exc:
             self._json({"error": str(exc)}, 400)
         except Exception as exc:  # noqa: BLE001

@@ -91,6 +91,112 @@ BUILTIN_PROVIDERS: list[dict[str, Any]] = [
 ]
 
 
+# 预设端点目录：给网页下拉框用。选平台即自动带出 base_url 与候选模型，
+# 避免手抄 URL 出错（这是首次配置最常见的失败原因）。
+# 模型名与额度以各平台控制台为准，这里只放「常见可选值」，允许用户自己改。
+PROVIDER_PRESETS: list[dict[str, Any]] = [
+    {
+        "name": "siliconflow",
+        "label": "硅基流动 SiliconFlow（国内直连，有永久免费模型）",
+        "base_url": "https://api.siliconflow.cn/v1",
+        "models": [
+            "Qwen/Qwen3-8B",
+            "Qwen/Qwen2.5-7B-Instruct",
+            "THUDM/GLM-4-9B-0414",
+            "deepseek-ai/DeepSeek-V3",
+            "Qwen/Qwen2.5-72B-Instruct",
+        ],
+        "key_url": "https://cloud.siliconflow.cn/account/ak",
+        "note": "注册后控制台 → API 密钥。Qwen3-8B 等小模型在免费额度内。",
+    },
+    {
+        "name": "zhipu",
+        "label": "智谱 AI 开放平台（GLM Flash 免费）",
+        "base_url": "https://open.bigmodel.cn/api/paas/v4",
+        "models": [
+            "glm-4.7-flash",
+            "glm-4-flash",
+            "glm-4-flash-250414",
+            "glm-4-plus",
+        ],
+        "key_url": "https://open.bigmodel.cn/usercenter/apikeys",
+        "note": "Flash 系列长期免费，适合做审查/草稿这类短任务。",
+    },
+    {
+        "name": "dashscope",
+        "label": "阿里百炼 DashScope（新用户赠额）",
+        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "models": ["qwen-plus", "qwen-turbo", "qwen-max", "qwen3-8b"],
+        "key_url": "https://bailian.console.aliyun.com/?tab=model#/api-key",
+        "note": "OpenAI 兼容模式端点，注意 base_url 要带 compatible-mode。",
+    },
+    {
+        "name": "openrouter",
+        "label": "OpenRouter（聚合网关，:free 模型）",
+        "base_url": "https://openrouter.ai/api/v1",
+        "models": [
+            "deepseek/deepseek-chat:free",
+            "meta-llama/llama-3.3-70b-instruct:free",
+            "qwen/qwen-2.5-72b-instruct:free",
+            "google/gemma-2-9b-it:free",
+        ],
+        "key_url": "https://openrouter.ai/keys",
+        "note": "模型名必须带 ':free' 后缀才走免费额度，额度按天重置。",
+    },
+    {
+        "name": "groq",
+        "label": "Groq（免费开发者层，速度极快）",
+        "base_url": "https://api.groq.com/openai/v1",
+        "models": [
+            "llama-3.3-70b-versatile",
+            "llama-3.1-8b-instant",
+            "qwen/qwen3-32b",
+        ],
+        "key_url": "https://console.groq.com/keys",
+        "note": "免费层约 30 rpm，速率限制比额度更容易碰到。",
+    },
+    {
+        "name": "gemini",
+        "label": "Google Gemini（AI Studio 免费层）",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+        "models": ["gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-1.5-flash"],
+        "key_url": "https://aistudio.google.com/apikey",
+        "note": "OpenAI 兼容端点，base_url 结尾斜杠必须保留。国内直连通常需要代理。",
+    },
+    {
+        "name": "mistral",
+        "label": "Mistral La Plateforme（免费层）",
+        "base_url": "https://api.mistral.ai/v1",
+        "models": ["mistral-small-latest", "open-mistral-7b", "mistral-large-latest"],
+        "key_url": "https://console.mistral.ai/api-keys/",
+        "note": "免费层有速率上限，适合低频调用。",
+    },
+    {
+        "name": "deepseek",
+        "label": "DeepSeek 官方（价格低，无免费层）",
+        "base_url": "https://api.deepseek.com/v1",
+        "models": ["deepseek-chat", "deepseek-reasoner"],
+        "key_url": "https://platform.deepseek.com/api_keys",
+        "note": "按量计费，无免费额度；预算敏感时排在 auto 列表末尾。",
+    },
+    {
+        "name": "custom",
+        "label": "自定义（任意 OpenAI 兼容端点）",
+        "base_url": "",
+        "models": [],
+        "key_url": "",
+        "note": "本地 Ollama / LM Studio / vLLM 等，base_url 形如 http://127.0.0.1:11434/v1",
+    },
+]
+
+PRESET_BY_NAME = {p["name"]: p for p in PROVIDER_PRESETS}
+
+
+def provider_presets() -> list[dict[str, Any]]:
+    """给网页下拉框用的预设列表（不含任何密钥）。"""
+    return [{k: v for k, v in p.items()} for p in PROVIDER_PRESETS]
+
+
 def default_config() -> dict[str, Any]:
     return {
         "_comment": "模型 API 配置。api_key 支持 'env:变量名'；不要把真实密钥提交到赛事包。",
@@ -135,9 +241,13 @@ def public_config(cfg: dict[str, Any]) -> dict[str, Any]:
         "mode": cfg.get("mode", "auto"),
         "selected": cfg.get("selected", ""),
         "request": cfg.get("request", {}),
+        "presets": provider_presets(),
         "providers": [
             {
                 **{k: v for k, v in p.items() if k != "api_key"},
+                "label": PRESET_BY_NAME.get(str(p.get("name")), {}).get("label", ""),
+                "models": PRESET_BY_NAME.get(str(p.get("name")), {}).get("models", []),
+                "key_url": PRESET_BY_NAME.get(str(p.get("name")), {}).get("key_url", ""),
                 "has_key": bool(resolve_key(p)),
                 "api_key_mask": mask_key(str(p.get("api_key", ""))),
             }
