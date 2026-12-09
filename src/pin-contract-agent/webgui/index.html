@@ -410,17 +410,22 @@ async function runTestAll(afterSave) {
   el.innerHTML = "";
   try {
     const d = await api("/api/llm-test-all", {});
-    const cls = s => s === "ok" ? "ok" : (s === "no_key" || s === "skip") ? "warn" : "err";
-    const label = s => ({ok: "可用", fail: "失败", no_key: "无密钥", skip: "未启用"}[s] || s);
+    const cls = s => s === "ok" ? "ok" : (s === "no_key" || s === "skip" || s === "limited") ? "warn" : "err";
+    const label = s => ({ok: "可用", limited: "限流", fail: "失败", no_key: "无密钥", skip: "未启用"}[s] || s);
+    const usable = d.rows.filter(r => r.status === "ok").length;
+    const limited = d.rows.filter(r => r.status === "limited").length;
     el.innerHTML =
-      '<p class="hint">可用 ' + d.ok + " / " + d.total + " 个端点</p>" +
+      '<p class="hint">可用 ' + d.ok + " / " + d.total + " 个端点" +
+      (limited > 0 ? "（另有 " + limited + " 个被限流，密钥本身没问题，稍后可重试）" : "") + "</p>" +
       '<table><thead><tr><th>端点</th><th>模型</th><th>状态</th><th>详情</th></tr></thead><tbody>' +
       d.rows.map(r => "<tr><td><code>" + esc(r.provider) + "</code></td><td>" + esc(r.model) +
         "</td><td><span class='tag " + cls(r.status) + "'>" + label(r.status) + "</span></td><td>" +
         esc(r.detail) + "</td></tr>").join("") +
       "</tbody></table>";
-    msg("cfgMsg", d.ok > 0 ? "可用端点 " + d.ok + " 个，第 4 块 AI 功能现在可以直接用了"
-                           : "没有可用端点，按上表「详情」里的原因修", d.ok > 0 ? "ok" : "err");
+    msg("cfgMsg", d.ok > 0
+      ? "可用端点 " + d.ok + " 个，第 4 块 AI 功能现在可以直接用了"
+      : (limited > 0 ? "端点被限流（不是密钥问题），等一两分钟再测一次即可"
+                     : "没有可用端点，按上表「详情」里的原因修"), d.ok > 0 ? "ok" : "err");
   } catch (e) { msg("cfgMsg", e.message, "err"); }
 }
 

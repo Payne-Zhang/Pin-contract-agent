@@ -312,9 +312,13 @@ def test_all_providers(timeout: float = 12.0) -> dict[str, Any]:
                     401: "密钥无效或未生效",
                     403: "无权访问该模型/该地区被限制",
                     404: "base_url 或模型名不存在",
-                    429: "触发限流",
                 }.get(exc.code, "")
-                row.update(status="fail", detail=f"HTTP {exc.code} {hint}：{body}")
+                # 429 是「额度/频率到了」，不是「密钥错」：单独标记，避免误判成密钥失效
+                if exc.code == 429:
+                    row.update(status="limited",
+                               detail=f"限流（密钥有效，稍后重试或走自动切换）：{body}")
+                else:
+                    row.update(status="fail", detail=f"HTTP {exc.code} {hint}：{body}")
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
                 row.update(status="fail", detail=f"网络错误（代理/防火墙？）：{exc}")
             except Exception as exc:  # noqa: BLE001

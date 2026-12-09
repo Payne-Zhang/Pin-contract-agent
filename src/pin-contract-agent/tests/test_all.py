@@ -667,8 +667,47 @@ def test_ai_jenkinsfile_draft_preserves_gates() -> None:
     print("  T18 通过：Jenkinsfile 草稿保留校验 stage，不覆盖现有流水线")
 
 
-# ---------------------------------------------------------------- runner
+def test_provider_probe_distinguishes_rate_limit() -> None:
+    """T19：逐个探测必须分清「限流」和「密钥失效」，否则用户会以为 Key 填错了。"""
+    import io as _io
 
+    from webgui import server as webgui_server
+
+    def fake_call(provider, messages, req_cfg):  # noqa: ANN001, ARG001
+        if provider["name"] == "first":
+            raise urllib.error.HTTPError(
+                "https://a.invalid", 429, "rate limit", {},
+                _io.BytesIO(b'{"message":"TPM limit reached"}'),
+            )
+        if provider["name"] == "second":
+            raise urllib.error.HTTPError(
+                "https://b.invalid", 401, "unauthorized", {},
+                _io.BytesIO(b'{"message":"invalid api key"}'),
+            )
+        return "OK"
+
+    cfg = _fake_cfg()
+    cfg["providers"][0]["api_key"] = "sk-dummy-a"
+    cfg["providers"][1]["api_key"] = "sk-dummy-b"
+    cfg["providers"].append({"name": "third", "base_url": "https://c.invalid",
+                             "api_key": "sk-dummy-c", "model": "m",
+                             "enabled": True, "priority": 3})
+
+    with patch.object(webgui_server, "load_config", return_value=cfg), \
+            patch.object(webgui_server, "_call_one", side_effect=fake_call):
+        out = webgui_server.test_all_providers(timeout=1)
+
+    status = {r["provider"]: r["status"] for r in out["rows"]}
+    assert status["first"] == "limited", f"429 应标为限流而不是失败：{status}"
+    assert status["second"] == "fail", f"401 才是真的失败：{status}"
+    assert status["third"] == "ok", f"正常端点应为 ok：{status}"
+    assert out["ok"] == 1, f"可用计数不该把限流算进去：{out}"
+    detail = next(r["detail"] for r in out["rows"] if r["provider"] == "first")
+    assert "限流" in detail and "密钥有效" in detail, f"限流说明不够清楚：{detail}"
+    print("  T19 通过：429 判为限流（密钥有效），401 判为失败，不混淆")
+
+
+# ---------------------------------------------------------------- runner
 
 def main() -> int:
     tests = [
@@ -692,6 +731,7 @@ def main() -> int:
         test_ai_review_reads_eprj3_without_touching_truth,
         test_ai_generated_tests_are_guarded_and_draft_only,
         test_ai_jenkinsfile_draft_preserves_gates,
+        test_provider_probe_distinguishes_rate_limit,
     ]
     failed = 0
     print(f"运行 {len(tests)} 个测试案例\n")
