@@ -16,6 +16,7 @@ import json
 import os
 import subprocess
 import sys
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -33,11 +34,13 @@ from pincontract.aiwork import (  # noqa: E402
 )
 from pincontract.apihub import (  # noqa: E402
     AllProvidersFailed,
+    _call_one,
     chat,
     default_config,
     load_config,
     mask_key,
     public_config,
+    resolve_key,
     save_config,
 )
 from pincontract.wiki import build_wiki  # noqa: E402
@@ -279,6 +282,45 @@ def ai_jenkins() -> dict[str, Any]:
     }
 
 
+def test_all_providers(timeout: float = 12.0) -> dict[str, Any]:
+    """逐个端点单独测试，返回每个的实际结果。
+
+    与 /api/llm-test 的区别：那个走 auto 路由（成功一个就停），
+    这个不 fallback，用来确认「我填的这两个到底哪一个能用」。
+    """
+    cfg = load_config()
+    req = {**(cfg.get("request") or {}), "timeout": timeout, "max_tokens": 24}
+    rows: list[dict[str, Any]] = []
+    for p in cfg.get("providers", []):
+        name = str(p.get("name", "?"))
+        row: dict[str, Any] = {"provider": name, "model": str(p.get("model", "")),
+                               "has_key": bool(resolve_key(p)), "enabled": bool(p.get("enabled", True))}
+        if not row["enabled"]:
+            row.update(status="skip", detail="未启用")
+        elif not row["has_key"]:
+            row.update(status="no_key", detail="未填密钥")
+        else:
+            try:
+                text = _call_one(p, [{"role": "user", "content": "只回复 OK 两个字"}], req)
+                row.update(status="ok", detail=(text or "").strip()[:80])
+            except urllib.error.HTTPError as exc:
+                body = exc.read().decode("utf-8", "replace")[:160]
+                hint = {
+                    401: "密钥无效或未生效",
+                    403: "无权访问该模型/该地区被限制",
+                    404: "base_url 或模型名不存在",
+                    429: "触发限流",
+                }.get(exc.code, "")
+                row.update(status="fail", detail=f"HTTP {exc.code} {hint}：{body}")
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                row.update(status="fail", detail=f"网络错误（代理/防火墙？）：{exc}")
+            except Exception as exc:  # noqa: BLE001
+                row.update(status="fail", detail=f"{type(exc).__name__}: {exc}")
+        rows.append(row)
+    ok = sum(1 for r in rows if r["status"] == "ok")
+    return {"rows": rows, "ok": ok, "total": len(rows)}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "PinContractWeb/0.4"
 
@@ -388,6 +430,8 @@ class Handler(BaseHTTPRequestHandler):
                     REPORTS_ROOT,
                 )
                 self._json(out)
+            elif path == "/api/llm-test-all":
+                self._json(test_all_providers(float(body.get("timeout", 12))))
             elif path == "/api/ai/wiki":
                 self._json(ai_wiki())
             elif path == "/api/ai/review":

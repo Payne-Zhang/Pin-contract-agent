@@ -134,6 +134,7 @@
     <label><input type="radio" name="mode" value="single"> 单选模式</label>
     <div><label>单选端点</label><select id="selected" style="min-width:180px"></select></div>
     <button id="saveCfg" class="ghost">保存配置</button>
+    <button id="testAll" class="ghost">逐个测试</button>
     <button id="testLlm" class="ghost">测试连通</button>
   </div>
   <div class="providers" id="providers"></div>
@@ -141,6 +142,7 @@
     <button id="addProv" class="ghost mini">＋ 添加端点</button>
     <button id="resetProv" class="ghost mini">恢复默认 7 个端点</button>
   </div>
+  <div id="cfgResult"></div>
   <div id="cfgMsg"></div>
   <p class="hint">密钥申请入口在每个端点行内给出。若某项填 <code>env:变量名</code>，则从环境变量读取，配置文件里不留明文。</p>
 </section>
@@ -396,9 +398,33 @@ $("saveCfg").onclick = async () => {
     };
     const d = await api("/api/config", {config: payload});
     renderConfig(d.config);
-    msg("cfgMsg", "已保存到 config/model_api.json", "ok");
-  } catch (e) { msg("cfgMsg", e.message, "err"); }
+    const withKey = (d.config.providers || []).filter(p => p.has_key).length;
+    msg("cfgMsg", "已保存到 config/model_api.json（" + withKey + " 个端点已有密钥）", "ok");
+    if (withKey > 0) runTestAll(true);   // 存完立刻自检，确认真的能连通
+  } catch (e) { msg("cfgMsg", e.message + "\n保存未生效，请检查页面是否还连着服务（服务停了就重跑 autoF）。", "err"); }
 };
+
+async function runTestAll(afterSave) {
+  msg("cfgMsg", (afterSave ? "已保存，正在逐个测试端点…" : "逐个测试中…"), "busy");
+  const el = $("cfgResult");
+  el.innerHTML = "";
+  try {
+    const d = await api("/api/llm-test-all", {});
+    const cls = s => s === "ok" ? "ok" : (s === "no_key" || s === "skip") ? "warn" : "err";
+    const label = s => ({ok: "可用", fail: "失败", no_key: "无密钥", skip: "未启用"}[s] || s);
+    el.innerHTML =
+      '<p class="hint">可用 ' + d.ok + " / " + d.total + " 个端点</p>" +
+      '<table><thead><tr><th>端点</th><th>模型</th><th>状态</th><th>详情</th></tr></thead><tbody>' +
+      d.rows.map(r => "<tr><td><code>" + esc(r.provider) + "</code></td><td>" + esc(r.model) +
+        "</td><td><span class='tag " + cls(r.status) + "'>" + label(r.status) + "</span></td><td>" +
+        esc(r.detail) + "</td></tr>").join("") +
+      "</tbody></table>";
+    msg("cfgMsg", d.ok > 0 ? "可用端点 " + d.ok + " 个，第 4 块 AI 功能现在可以直接用了"
+                           : "没有可用端点，按上表「详情」里的原因修", d.ok > 0 ? "ok" : "err");
+  } catch (e) { msg("cfgMsg", e.message, "err"); }
+}
+
+$("testAll").onclick = () => runTestAll(false);
 
 $("testLlm").onclick = async () => {
   msg("cfgMsg", "测试中，auto 模式会逐个尝试…", "busy");
