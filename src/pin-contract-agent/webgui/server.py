@@ -16,8 +16,11 @@ import json
 import os
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -77,7 +80,10 @@ BUILD_ROOT = ROOT / "build_web"
 REPORTS_ROOT = ROOT / "reports_web"
 AI_REPORTS = REPORTS_ROOT / "ai"
 WIKI_DIR = ROOT / "wiki"
-INDEX = Path(__file__).resolve().parent / "index.html"
+WEBGUI_DIR = Path(__file__).resolve().parent
+INDEX = WEBGUI_DIR / "index.html"
+TUTORIAL_PAGE = WEBGUI_DIR / "tutorial.html"
+TUTORIAL_MD = ROOT.parent.parent / "docs" / "使用教程.md"
 ENV = {**os.environ, "PYTHONPATH": str(ROOT)}
 
 # AI 审查引脚表的输入白名单：真实 .eprj3 工程 + 全部样例网表。
@@ -209,6 +215,50 @@ def _rel(p: Any) -> str:
         return str(p)
 
 
+def latest_build() -> str:
+    """最近一次生成过 expected.json 的构建目录（相对路径）；没有就返回空串。
+
+    用途：网页刷新后前端的 lastBuild 会丢，决策建议应自己找得到构建目录，
+    不该逼用户为了一个建议重跑流水线。
+    """
+    if not BUILD_ROOT.is_dir():
+        return ""
+    cands = [d for d in BUILD_ROOT.iterdir()
+             if d.is_dir() and (d / "firmware" / "expected.json").is_file()]
+    if not cands:
+        return ""
+    return _rel(max(cands, key=lambda d: d.stat().st_mtime))
+
+
+def artifacts() -> list[dict[str, Any]]:
+    """最近产物清单：让网页能显示时间戳，避免拿旧草稿当新结果。"""
+    picks = [
+        ("源码树 wiki", WIKI_DIR / "code_tree.md"),
+        ("AI 引脚审查草稿", AI_REPORTS / "review" / "pin_review.draft.md"),
+        ("AI 测试草稿", AI_REPORTS / "tests" / "test_generated_draft.py"),
+        ("AI Jenkinsfile 草稿", AI_REPORTS / "jenkins" / "Jenkinsfile.draft"),
+        ("决策建议", REPORTS_ROOT / "agent_advice.md"),
+    ]
+    rows: list[dict[str, Any]] = []
+    for label, p in picks:
+        if p.is_file():
+            st = p.stat()
+            rows.append({
+                "label": label,
+                "path": _rel(p),
+                "size": st.st_size,
+                "mtime": datetime.fromtimestamp(st.st_mtime).strftime("%m-%d %H:%M"),
+            })
+    return rows
+
+
+def ensure_wiki() -> dict[str, Any] | None:
+    """wiki 不存在就顺手生成一次（纯 AST，不调模型），返回 None 表示本来就有。"""
+    if (WIKI_DIR / "code_tree.md").is_file():
+        return None
+    return build_wiki([ROOT], out_dir=WIKI_DIR)
+
+
 def ai_wiki() -> dict[str, Any]:
     """需求3 的前置：扫描源码树，产出供 AI 使用的 wiki。纯 AST，不调模型。"""
     result = build_wiki([ROOT], out_dir=WIKI_DIR)
@@ -260,8 +310,10 @@ def ai_gentest(sample: str) -> dict[str, Any]:
         cand = BUILD_ROOT / sample / "pin_contract.json"
         if cand.is_file():
             contract = cand
+    built = ensure_wiki()  # 不再要求用户必须先点「扫描源码树」
     out = generate_tests(contract_path=contract, out_dir=AI_REPORTS / "tests")
     return {
+        "wiki_auto_built": bool(built),
         "used_contract": _rel(contract) if contract else "(无，仅基于 wiki)",
         "report": _rel(out["report"]),
         "code": out["code"],
@@ -286,47 +338,61 @@ def ai_jenkins() -> dict[str, Any]:
     }
 
 
-def test_all_providers(timeout: float = 12.0) -> dict[str, Any]:
-    """逐个端点单独测试，返回每个的实际结果。
-
-    与 /api/llm-test 的区别：那个走 auto 路由（成功一个就停），
-    这个不 fallback，用来确认「我填的这两个到底哪一个能用」。
-    """
-    cfg = load_config()
-    req = {**(cfg.get("request") or {}), "timeout": timeout, "max_tokens": 24}
-    rows: list[dict[str, Any]] = []
-    for p in cfg.get("providers", []):
-        name = str(p.get("name", "?"))
-        row: dict[str, Any] = {"provider": name, "model": str(p.get("model", "")),
-                               "has_key": bool(resolve_key(p)), "enabled": bool(p.get("enabled", True))}
+def _probe_provider(p: dict[str, Any], req: dict[str, Any]) -> dict[str, Any]:
+    """探测单个端点。只依赖入参，便于并发与打桩测试。"""
+    name = str(p.get("name", "?"))
+    row: dict[str, Any] = {
+        "provider": name, "model": str(p.get("model", "")),
+        "has_key": bool(resolve_key(p)), "enabled": bool(p.get("enabled", True)),
+    }
+    started = time.monotonic()
+    try:
         if not row["enabled"]:
             row.update(status="skip", detail="未启用")
         elif not row["has_key"]:
             row.update(status="no_key", detail="未填密钥")
         else:
-            try:
-                text = _call_one(p, [{"role": "user", "content": "只回复 OK 两个字"}], req)
-                row.update(status="ok", detail=(text or "").strip()[:80])
-            except urllib.error.HTTPError as exc:
-                body = exc.read().decode("utf-8", "replace")[:160]
-                hint = {
-                    401: "密钥无效或未生效",
-                    403: "无权访问该模型/该地区被限制",
-                    404: "base_url 或模型名不存在",
-                }.get(exc.code, "")
-                # 429 是「额度/频率到了」，不是「密钥错」：单独标记，避免误判成密钥失效
-                if exc.code == 429:
-                    row.update(status="limited",
-                               detail=f"限流（密钥有效，稍后重试或走自动切换）：{body}")
-                else:
-                    row.update(status="fail", detail=f"HTTP {exc.code} {hint}：{body}")
-            except (urllib.error.URLError, TimeoutError, OSError) as exc:
-                row.update(status="fail", detail=f"网络错误（代理/防火墙？）：{exc}")
-            except Exception as exc:  # noqa: BLE001
-                row.update(status="fail", detail=f"{type(exc).__name__}: {exc}")
-        rows.append(row)
+            text = _call_one(p, [{"role": "user", "content": "只回复 OK 两个字"}], req)
+            row.update(status="ok", detail=(text or "").strip()[:80])
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", "replace")[:160]
+        hint = {
+            401: "密钥无效或未生效",
+            403: "无权访问该模型/该地区被限制",
+            404: "base_url 或模型名不存在",
+        }.get(exc.code, "")
+        # 429 是「额度/频率到了」，不是「密钥错」：单独标记，避免误判成密钥失效
+        if exc.code == 429:
+            row.update(status="limited",
+                       detail=f"限流（密钥有效，稍后重试或走自动切换）：{body}")
+        else:
+            row.update(status="fail", detail=f"HTTP {exc.code} {hint}：{body}")
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        row.update(status="fail", detail=f"网络错误（代理/防火墙？）：{exc}")
+    except Exception as exc:  # noqa: BLE001
+        row.update(status="fail", detail=f"{type(exc).__name__}: {exc}")
+    row["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+    return row
+
+
+def test_all_providers(timeout: float = 12.0) -> dict[str, Any]:
+    """逐个端点探测，并发执行但按配置顺序输出。
+
+    与 /api/llm-test 的区别：那个走 auto 路由（成功一个就停），
+    这个不 fallback，用来确认「我填的这几个到底哪一个能用」。
+    并发是为了避免 N 个端点串起等 N × timeout。
+    """
+    cfg = load_config()
+    req = {**(cfg.get("request") or {}), "timeout": timeout, "max_tokens": 24}
+    providers = cfg.get("providers", [])
+    started = time.monotonic()
+    with ThreadPoolExecutor(max_workers=min(8, max(1, len(providers)))) as pool:
+        rows = list(pool.map(lambda p: _probe_provider(p, req), providers))
     ok = sum(1 for r in rows if r["status"] == "ok")
-    return {"rows": rows, "ok": ok, "total": len(rows)}
+    return {
+        "rows": rows, "ok": ok, "total": len(rows),
+        "elapsed_ms": int((time.monotonic() - started) * 1000),
+    }
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -359,12 +425,20 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path in ("/", "/index.html"):
                 self._send(200, INDEX.read_bytes(), "text/html; charset=utf-8")
+            elif path in ("/help", "/tutorial", "/tutorial.html"):
+                self._send(200, TUTORIAL_PAGE.read_bytes(), "text/html; charset=utf-8")
+            elif path == "/api/tutorial":
+                if not TUTORIAL_MD.is_file():
+                    raise RuntimeError(f"教程文件不存在：{TUTORIAL_MD}")
+                self._json({"text": TUTORIAL_MD.read_text(encoding="utf-8")})
             elif path == "/api/status":
                 self._json({
                     "version": __version__,
                     "samples": [{"key": k, "label": v["label"]} for k, v in SAMPLES.items()],
                     "review_targets": [{"key": k, "label": v["label"]} for k, v in REVIEW_TARGETS.items()],
                     "config": public_config(load_config()),
+                    "latest_build": latest_build(),
+                    "artifacts": artifacts(),
                 })
             elif path == "/api/config":
                 self._json(public_config(load_config()))
@@ -433,11 +507,11 @@ class Handler(BaseHTTPRequestHandler):
                     "attempts": result.attempts,
                 })
             elif path == "/api/advice":
-                out = generate_advice(
-                    Path(str(body.get("build_dir") or "")),
-                    REPORTS_ROOT,
-                )
-                self._json(out)
+                # 刷新网页后 lastBuild 会丢：后端自己找最近一次构建，不再逼用户重跑
+                build_dir = str(body.get("build_dir") or "") or latest_build()
+                if not build_dir:
+                    raise ValueError("请先在第 1 节运行一次流水线，生成构建目录后再要建议")
+                self._json(generate_advice(Path(build_dir), REPORTS_ROOT))
             elif path == "/api/llm-test-all":
                 self._json(test_all_providers(float(body.get("timeout", 12))))
             elif path == "/api/ai/wiki":

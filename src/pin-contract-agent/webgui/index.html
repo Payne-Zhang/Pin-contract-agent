@@ -25,6 +25,8 @@
   header { background: #111827; color: #fff; padding: 18px 28px; }
   header h1 { margin: 0; font-size: 19px; font-weight: 650; }
   header p { margin: 4px 0 0; color: #9ca3af; font-size: 12px; }
+  header a { color: #93c5fd; font-size: 12px; text-decoration: none; border-bottom: 1px dotted; }
+  header a:hover { color: #fff; }
   main { max-width: 1320px; margin: 24px auto; padding: 0 20px 60px; }
   .card {
     background: var(--card); border: 1px solid var(--border); border-radius: 10px;
@@ -96,12 +98,12 @@
 </head>
 <body>
 <header>
-  <h1>Pin Contract Agent · 本地控制台</h1>
+  <h1>Pin Contract Agent · 本地控制台　<a href="/help" target="_blank" rel="noopener">使用教程 ↗</a></h1>
   <p id="ver">加载中…</p>
 </header>
 <main>
 
-<section class="card">
+<section class="card" id="s1">
   <h2>1. 运行校验流水线</h2>
   <p class="sub">冻结网表 → 静态校验 → 生成契约 → 生成自检固件。真值只来自网表 + 签核 + 知识库。</p>
   <div class="row">
@@ -114,7 +116,7 @@
   <div id="runResult"></div>
 </section>
 
-<section class="card">
+<section class="card" id="s2">
   <h2>2. 实测日志比对</h2>
   <p class="sub">粘贴 ESP8266 串口输出的 JSON 行，与契约逐脚比对。缺失项按失败处理。</p>
   <textarea id="log" placeholder='{"id":"U1.16","verdict":"PASS","detail":"toggle ok"}'></textarea>
@@ -126,7 +128,7 @@
   <div id="cmpResult"></div>
 </section>
 
-<section class="card">
+<section class="card" id="s3">
   <h2>3. 模型 API 配置</h2>
   <p class="sub">平台与模型都用下拉框选，选完自动带出 base_url 和候选模型。auto = 按优先级自动切换（429/5xx/网络错误自动跳下一个）；single = 只用指定端点。密钥只存本地，不回显。</p>
   <div class="row">
@@ -147,7 +149,7 @@
   <p class="hint">密钥申请入口在每个端点行内给出。若某项填 <code>env:变量名</code>，则从环境变量读取，配置文件里不留明文。</p>
 </section>
 
-<section class="card">
+<section class="card" id="s4">
   <h2>4. AI 辅助工作流</h2>
   <p class="sub">
     五项 AI 能力，对应比赛要求的「AI 检查引脚表 / 生成测试代码 / 代码树 wiki / 生成 Jenkins 流水线 / 决策建议」。
@@ -193,6 +195,7 @@
   <div id="aiMsg"></div>
   <div id="aiMeta" class="hint"></div>
   <pre id="aiOut"></pre>
+  <p class="hint">最近产物（避免把旧草稿当新结果）：<span id="aiArtifacts">加载中…</span></p>
 </section>
 
 </main>
@@ -213,16 +216,28 @@ function esc(s) {
     {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]
   ));
 }
-async function api(path, body) {
+async function api(path, body, timeoutMs) {
   const opt = body ? {
     method: "POST", headers: {"Content-Type": "application/json"},
     body: JSON.stringify(body)
   } : {};
-  const r = await fetch(path, opt);
-  let d = {};
-  try { d = await r.json(); } catch (_) { throw new Error("HTTP " + r.status + "（返回不是 JSON）"); }
-  if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
-  return d;
+  const ctrl = new AbortController();
+  const timer = timeoutMs ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  if (timeoutMs) opt.signal = ctrl.signal;
+  try {
+    const r = await fetch(path, opt);
+    let d = {};
+    try { d = await r.json(); } catch (_) { throw new Error("HTTP " + r.status + "（返回不是 JSON）"); }
+    if (!r.ok) throw new Error(d.error || ("HTTP " + r.status));
+    return d;
+  } catch (e) {
+    if (e && e.name === "AbortError") {
+      throw new Error("请求超过 " + Math.round(timeoutMs / 1000) + " 秒仍未返回（服务可能忙或已停止）；请检查后端日志后重试。");
+    }
+    throw e;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 function presetOf(name) {
   return presets.find(p => p.name === name) || null;
@@ -240,6 +255,14 @@ async function init() {
     s.samples.map(x => '<option value="' + esc(x.key) + '">' + esc(x.label) + "</option>").join("");
   presets = s.config.presets || [];
   renderConfig(s.config);
+  renderArtifacts(s.artifacts || []);
+}
+
+function renderArtifacts(rows) {
+  $("aiArtifacts").innerHTML = rows.length
+    ? rows.map(r => esc(r.label) + " <code>" + esc(r.path) + "</code>（" + esc(r.mtime) + "，" +
+        r.size + "B）").join("；")
+    : "暂无产物——点第 4 节的按钮生成";
 }
 
 /* ---------------------------------------------------------------- 模型配置 */
@@ -405,21 +428,25 @@ $("saveCfg").onclick = async () => {
 };
 
 async function runTestAll(afterSave) {
-  msg("cfgMsg", (afterSave ? "已保存，正在逐个测试端点…" : "逐个测试中…"), "busy");
+  $("testAll").disabled = true;
+  const t0 = Date.now();
+  msg("cfgMsg", (afterSave ? "已保存，正在并发测试端点…" : "并发测试中…"), "busy");
   const el = $("cfgResult");
   el.innerHTML = "";
   try {
-    const d = await api("/api/llm-test-all", {});
+    const d = await api("/api/llm-test-all", {}, 90000);
     const cls = s => s === "ok" ? "ok" : (s === "no_key" || s === "skip" || s === "limited") ? "warn" : "err";
     const label = s => ({ok: "可用", limited: "限流", fail: "失败", no_key: "无密钥", skip: "未启用"}[s] || s);
     const usable = d.rows.filter(r => r.status === "ok").length;
     const limited = d.rows.filter(r => r.status === "limited").length;
     el.innerHTML =
-      '<p class="hint">可用 ' + d.ok + " / " + d.total + " 个端点" +
+      '<p class="hint">可用 ' + d.ok + " / " + d.total + " 个端点 · 耗时 " +
+      ((d.elapsed_ms || (Date.now() - t0)) / 1000).toFixed(1) + " 秒" +
       (limited > 0 ? "（另有 " + limited + " 个被限流，密钥本身没问题，稍后可重试）" : "") + "</p>" +
-      '<table><thead><tr><th>端点</th><th>模型</th><th>状态</th><th>详情</th></tr></thead><tbody>' +
+      '<table><thead><tr><th>端点</th><th>模型</th><th>状态</th><th>耗时</th><th>详情</th></tr></thead><tbody>' +
       d.rows.map(r => "<tr><td><code>" + esc(r.provider) + "</code></td><td>" + esc(r.model) +
         "</td><td><span class='tag " + cls(r.status) + "'>" + label(r.status) + "</span></td><td>" +
+        (r.elapsed_ms == null ? "-" : (r.elapsed_ms / 1000).toFixed(1) + "s") + "</td><td>" +
         esc(r.detail) + "</td></tr>").join("") +
       "</tbody></table>";
     msg("cfgMsg", d.ok > 0
@@ -427,6 +454,7 @@ async function runTestAll(afterSave) {
       : (limited > 0 ? "端点被限流（不是密钥问题），等一两分钟再测一次即可"
                      : "没有可用端点，按上表「详情」里的原因修"), d.ok > 0 ? "ok" : "err");
   } catch (e) { msg("cfgMsg", e.message, "err"); }
+  finally { $("testAll").disabled = false; }
 }
 
 $("testAll").onclick = () => runTestAll(false);
@@ -491,10 +519,32 @@ $("cmpBtn").onclick = async () => {
 };
 
 /* ---------------------------------------------------------------- AI 工作流 */
+/* 五项任务共用一块输出区：不加锁就会并发互相覆盖，长任务时很容易误点。 */
+const AI_BTN_IDS = ["wikiBtn", "reviewBtn", "gentestBtn", "jenkinsBtn", "adviceBtn"];
+let aiBusy = false, aiTimer = null;
+
 function aiStart(text) {
+  if (aiBusy) {
+    msg("aiMsg", "已有 AI 任务在运行，请等它结束（按钮已临时锁定）。", "err");
+    return false;
+  }
+  aiBusy = true;
+  AI_BTN_IDS.forEach(id => { $(id).disabled = true; });
+  const t0 = Date.now();
+  aiTimer = setInterval(() => {
+    msg("aiMsg", text + "　已等待 " + Math.floor((Date.now() - t0) / 1000) + " 秒…", "busy");
+  }, 1000);
   msg("aiMsg", text, "busy");
   $("aiMeta").textContent = "";
   $("aiOut").textContent = "";
+  return true;
+}
+function aiDone() {
+  if (aiTimer) clearInterval(aiTimer);
+  aiTimer = null;
+  aiBusy = false;
+  AI_BTN_IDS.forEach(id => { $(id).disabled = false; });
+  api("/api/status").then(s => renderArtifacts(s.artifacts || [])).catch(() => {});
 }
 function aiFail(e) {
   let t = e.message || String(e);
@@ -510,57 +560,58 @@ function aiOk(meta, body) {
 }
 
 $("wikiBtn").onclick = async () => {
-  aiStart("扫描源码树中…");
+  if (!aiStart("扫描源码树中…")) return;
   try {
-    const d = await api("/api/ai/wiki", {});
+    const d = await api("/api/ai/wiki", {}, 300000);
     const lines = d.trees.map(t =>
       "[" + t.label + "] " + t.module_count + " 个模块\n" +
       t.modules.map(m => "  " + m.path + "  (类 " + m.classes + " / 函数 " + m.functions + ")").join("\n")
     ).join("\n\n");
     aiOk("共 " + d.module_count + " 个模块 · 产物：" + d.md + " , " + d.json,
          lines || "(没有扫到 Python 模块)");
-  } catch (e) { aiFail(e); }
+  } catch (e) { aiFail(e); } finally { aiDone(); }
 };
 
 $("reviewBtn").onclick = async () => {
-  aiStart("AI 正在审查引脚表（20~60 秒）…");
+  if (!aiStart("AI 正在审查引脚表（通常 20~60 秒）…")) return;
   try {
-    const d = await api("/api/ai/review", {target: $("reviewTarget").value});
+    const d = await api("/api/ai/review", {target: $("reviewTarget").value}, 300000);
     aiOk("目标：" + d.target + " · 抽取来源：" + d.source + " · " + d.device_count + " 器件 / " +
          d.pin_count + " 脚 · 端点：" + d.provider + " / " + d.model + " · 草稿：" + d.report,
          d.text);
-  } catch (e) { aiFail(e); }
+  } catch (e) { aiFail(e); } finally { aiDone(); }
 };
 
 $("gentestBtn").onclick = async () => {
-  aiStart("AI 正在生成测试草稿（含自动自测，20~90 秒）…");
+  if (!aiStart("AI 正在生成测试草稿（含自动自测，通常 20~90 秒）…")) return;
   try {
-    const d = await api("/api/ai/gentest", {sample: $("gentestSample").value});
+    const d = await api("/api/ai/gentest", {sample: $("gentestSample").value}, 300000);
     const st = d.selftest || {};
     const badge = st.skipped ? "未自测（无 pytest）"
       : (st.ok ? "自测通过 " + st.passed + "/" + (st.passed + st.failed)
                : "自测未通过 " + st.passed + " 通过 / " + st.failed + " 失败");
     aiOk("契约输入：" + d.used_contract + " · 端点：" + d.provider + " / " + d.model +
+         " · wiki：" + (d.wiki_auto_built ? "自动生成" : "已存在") +
          " · 轮次：" + (d.rounds || 1) + " · " + badge + " · 草稿：" + d.report, d.code);
-  } catch (e) { aiFail(e); }
+  } catch (e) { aiFail(e); } finally { aiDone(); }
 };
 
 $("jenkinsBtn").onclick = async () => {
-  aiStart("AI 正在生成 Jenkinsfile 草稿（20~60 秒）…");
+  if (!aiStart("AI 正在生成 Jenkinsfile 草稿（通常 20~60 秒）…")) return;
   try {
-    const d = await api("/api/ai/jenkins", {});
+    const d = await api("/api/ai/jenkins", {}, 300000);
     aiOk("端点：" + d.provider + " / " + d.model + " · 草稿：" + d.report +
          "（需人工 review 后才可替换 jenkins/Jenkinsfile）", d.code);
-  } catch (e) { aiFail(e); }
+  } catch (e) { aiFail(e); } finally { aiDone(); }
 };
 
 $("adviceBtn").onclick = async () => {
-  if (!lastBuild) { msg("aiMsg", "请先在第 1 节运行一次流水线", "err"); return; }
-  aiStart("AI 正在生成决策建议…");
+  if (!aiStart("AI 正在生成决策建议（会自动找最近一次构建）…")) return;
   try {
-    const d = await api("/api/advice", {build_dir: lastBuild});
-    aiOk("端点：" + d.provider + " / " + d.model + " · 报告：" + d.report, d.text);
-  } catch (e) { aiFail(e); }
+    const d = await api("/api/advice", {build_dir: lastBuild}, 300000);
+    aiOk("构建目录：" + ((d.context && d.context.build) || "最近一次构建") + " · 端点：" +
+         d.provider + " / " + d.model + " · 报告：" + d.report, d.text);
+  } catch (e) { aiFail(e); } finally { aiDone(); }
 };
 
 init().catch(e => msg("ver", e.message, "err"));

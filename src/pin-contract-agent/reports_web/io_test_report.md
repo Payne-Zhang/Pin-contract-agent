@@ -2,9 +2,9 @@
 
 - build_number：`-`
 - git_commit：`-`
-- board：`WEB_TEST`
+- board：`ESP8266_NODEMCU`
 - 契约来源哈希：`b9f8a5e783c01e3e…`
-- 签核人：`web-test`
+- 签核人：`web-user`
 
 ## 结论：✅ PASS
 

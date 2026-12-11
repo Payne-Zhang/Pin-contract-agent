@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="WEB_TEST" tests="3" failures="0" errors="0" skipped="0">
+<testsuite name="ESP8266_NODEMCU" tests="3" failures="0" errors="0" skipped="0">
   <testcase classname="indicator" name="D1.1">
   </testcase>
   <testcase classname="analog_in" name="U1.6">

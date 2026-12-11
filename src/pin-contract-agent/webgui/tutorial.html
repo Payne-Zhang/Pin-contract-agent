@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>使用教程 · Pin Contract Agent</title>
+<style>
+  :root {
+    --bg: #f5f7fa; --card: #fff; --border: #e3e8ef; --text: #1f2937;
+    --muted: #6b7280; --accent: #2563eb;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+         font-size: 14px; line-height: 1.75; }
+  header { background: #111827; color: #fff; padding: 16px 28px; }
+  header h1 { margin: 0; font-size: 18px; }
+  header a { color: #93c5fd; font-size: 12px; text-decoration: none; }
+  main { max-width: 1000px; margin: 24px auto 60px; padding: 0 20px; }
+  article { background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+            padding: 26px 32px; box-shadow: 0 1px 2px rgba(16,24,40,.04); }
+  h1 { font-size: 24px; margin: 0 0 12px; }
+  h2 { font-size: 19px; margin: 30px 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+  h3 { font-size: 15px; margin: 20px 0 6px; }
+  code { font-family: ui-monospace, Consolas, monospace; font-size: 12px;
+         background: #f3f4f6; padding: 1px 5px; border-radius: 4px; }
+  pre { background: #0f172a; color: #e2e8f0; border-radius: 8px; padding: 16px;
+        overflow: auto; font-size: 12px; line-height: 1.6; }
+  pre code { background: none; color: inherit; padding: 0; }
+  table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { background: #f9fafb; color: var(--muted); font-weight: 600; }
+  blockquote { margin: 12px 0; padding: 10px 14px; background: #eff6ff;
+               border-left: 3px solid var(--accent); color: #1e3a8a; font-size: 13px; }
+  ul { padding-left: 22px; }
+  .hint { color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>使用教程 · Pin Contract Agent　<a href="/" target="_blank" rel="noopener">返回控制台 ↗</a></h1>
+</header>
+<main>
+  <article id="doc"><p class="hint">正在加载教程…</p></article>
+</main>
+<script>
+const esc = s => String(s).replace(/[&<>"']/g, c => (
+  {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]
+));
+function inline(s) {
+  return esc(s)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+}
+/* 只渲染本教程用到的 Markdown 子集：标题 / 表格 / 代码块 / 列表 / 引用 / 段落 */
+function render(md) {
+  const lines = md.replace(/\r/g, "").split("\n");
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const l = lines[i];
+    if (/^```/.test(l)) {
+      const buf = []; i++;
+      while (i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i++]);
+      i++; out.push("<pre><code>" + esc(buf.join("\n")) + "</code></pre>");
+      continue;
+    }
+    if (/^#{1,3} /.test(l)) {
+      const n = (l.match(/^#+/) || ["#"])[0].length;
+      out.push("<h" + n + ">" + inline(l.slice(n + 1)) + "</h" + n + ">"); i++; continue;
+    }
+    if (/^\|.*\|$/.test(l)) {
+      const rows = [];
+      while (i < lines.length && /^\|.*\|$/.test(lines[i])) rows.push(lines[i++]);
+      const cells = r => r.split("|").slice(1, -1).map(x => x.trim());
+      const head = cells(rows[0]);
+      const body = rows.slice(2).map(cells).filter(r => r.length === head.length);
+      out.push("<table><thead><tr>" + head.map(x => "<th>" + inline(x) + "</th>").join("") +
+        "</tr></thead><tbody>" + body.map(r => "<tr>" + r.map(c =>
+          "<td>" + inline(c) + "</td>").join("") + "</tr>").join("") + "</tbody></table>");
+      continue;
+    }
+    if (/^[-*] /.test(l)) {
+      const items = [];
+      while (i < lines.length && /^[-*] /.test(lines[i])) items.push(inline(lines[i++].slice(2)));
+      out.push("<ul>" + items.map(x => "<li>" + x + "</li>").join("") + "</ul>"); continue;
+    }
+    if (/^> /.test(l)) { out.push("<blockquote>" + inline(l.slice(2)) + "</blockquote>"); i++; continue; }
+    if (!l.trim()) { i++; continue; }
+    const para = [l]; i++;
+    while (i < lines.length && lines[i].trim() &&
+           !/^(#{1,3} |[-*] |> |```|\|)/.test(lines[i])) para.push(lines[i++]);
+    out.push("<p>" + para.map(inline).join("<br>") + "</p>");
+  }
+  return out.join("\n");
+}
+fetch("/api/tutorial").then(r => r.json()).then(d => {
+  document.getElementById("doc").innerHTML = render(d.text || "(教程为空)");
+}).catch(e => {
+  document.getElementById("doc").textContent = "加载失败：" + e.message;
+});
+</script>
+</body>
+</html>
