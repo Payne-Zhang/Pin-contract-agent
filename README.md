@@ -137,6 +137,9 @@ AI Agent 赛道须接入模型。本项目支持 9 家 OpenAI 兼容端点，aut
 - `eda/esp12f-dev/PCA-ESP12F-DEV.eprj3`：MIT 许可的 ESP-12F 最小系统工程，嘉立创官方
   `easyeda-eprj3-skill` 生成，专业版可直接打开；网表由官方 `netlist.js` 导出，非手写假样例。
   见 [`docs/ESP12F_开源工程说明.md`](docs/ESP12F_开源工程说明.md)。
+- **项目演示视频**：[`docs/demo-video/PinContractAgent-演示视频.mp4`](docs/demo-video/PinContractAgent-演示视频.mp4)
+  （35 秒，真实 GUI 操作：修复版 → 缺陷版 ERROR 2 → COM3 自动采集 → 3D 星图搜索；
+  章节时间点见 [`docs/demo-video/README.md`](docs/demo-video/README.md)）。
 - 演示截图：`docs/screenshots/01`–`10`（含自动采集、闭环、文件监控、3D 星图）。
 - 真机实测记录：[`docs/ESP8266_真机实测记录.md`](docs/ESP8266_真机实测记录.md)。
 - Jenkins 实测记录：[`docs/Jenkins本地部署实测记录.md`](docs/Jenkins本地部署实测记录.md)。
