@@ -12,17 +12,20 @@
 安装内容：
   1) pyserial            —— 串口自动采集依赖（核心链路零三方依赖，仅此项需要）
   2) autoF 全局命令      —— 复用 install_autoF.bat 的注册逻辑
-  3) Jenkins 运行时      —— JDK21(清华镜像) + war(清华镜像) + CLI + 4 插件 + init.groovy + job
+  3) Jenkins 运行时      —— JDK21(清华镜像) + war(清华镜像) + CLI + 管理员账号 + 4 插件 + job
 """
 from __future__ import annotations
 
 import argparse
+import http.cookiejar
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -43,13 +46,21 @@ JAVA = JJDK / "bin" / "java.exe"
 JENKINS_URL = "http://127.0.0.1:8080"
 JOB = "io-test-agent"
 
+# 首个管理员账号：Jenkins 用户数为 0 时，首页会 302 到「创建第一个管理员」向导，
+# 深链接（/job/xxx）却能匿名访问，容易让人误判成"登录坏了"。装完就直接建号，把这一步填掉。
+ADMIN_USER = os.environ.get("PCA_JENKINS_ADMIN_USER", "admin")
+ADMIN_PASSWORD = os.environ.get("PCA_JENKINS_ADMIN_PASSWORD", "pca-jenkins")
+ADMIN_FULLNAME = os.environ.get("PCA_JENKINS_ADMIN_FULLNAME", "Local Admin")
+ADMIN_EMAIL = os.environ.get("PCA_JENKINS_ADMIN_EMAIL", "admin@io-test-agent.local")
+ADMIN_EMAIL_NEEDED = True   # 2.580 起首个账号表单对邮箱做格式校验，留空会被拒
+
 MIRROR_ADOPTIUM = "https://mirrors.tuna.tsinghua.edu.cn/Adoptium/21/jdk/x64/windows/"
 MIRROR_JENKINS = "https://mirrors.tuna.tsinghua.edu.cn/jenkins/war-stable/2.580.3/jenkins.war"
 JDK_ZIP = "OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip"
 PLUGINS = ["workflow-aggregator", "git", "junit", "timestamper"]
 
 STEP = 0
-TOTAL_STEPS = 8   # 与 main() 里 ensure_* 的调用数一致，改一处要同步
+TOTAL_STEPS = 9   # 与 main() 里 ensure_* 的调用数一致，改一处要同步
 
 
 def say(msg: str) -> None:
@@ -152,6 +163,28 @@ def probe_job() -> tuple[bool, str]:
         return True, "在线可见"
     except Exception:
         return False, "配置文件存在但 Jenkins 未识别"
+
+
+def human_users() -> list[str]:
+    """JENKINS_HOME/users 下有哪几个真人账号（忽略 Jenkins 自建的 agent_* 目录）。"""
+    d = JHOME / "users"
+    if not d.is_dir():
+        return []
+    names = []
+    for p in sorted(d.iterdir()):
+        if p.is_dir() and not p.name.startswith("agent_"):
+            names.append(p.name.split("_")[0])
+    return names
+
+
+def probe_admin() -> tuple[bool, str]:
+    users = human_users()
+    if users:
+        return True, "账号: " + ", ".join(users)
+    up, _ = probe_jenkins_up()
+    if not up:
+        return False, "无账号（Jenkins 未运行，未在线校验）"
+    return False, "无账号：首页会跳到「创建第一个管理员」向导"
 
 
 def emit(name: str, ok: bool, detail: str) -> None:
@@ -326,6 +359,65 @@ def ensure_jenkins() -> None:
     emit("Jenkins", ok, d)
     if not ok:
         raise RuntimeError("Jenkins 未能启动")
+
+
+def post_first_account() -> None:
+    """调 Jenkins 自带的「首个管理员」接口建号（等价于点那个表单）。"""
+    jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    with opener.open(JENKINS_URL + "/crumbIssuer/api/json", timeout=15) as resp:
+        crumb = json.loads(resp.read().decode("utf-8", "replace"))
+    payload = urllib.parse.urlencode({
+        "username": ADMIN_USER,
+        "password1": ADMIN_PASSWORD,
+        "password2": ADMIN_PASSWORD,
+        "fullname": ADMIN_FULLNAME,
+        "email": ADMIN_EMAIL if ADMIN_EMAIL_NEEDED else "",
+        "Submit": "",
+    }).encode()
+    req = urllib.request.Request(
+        JENKINS_URL + "/securityRealm/createFirstAccount",
+        data=payload,
+        headers={
+            "Jenkins-Crumb": crumb.get("crumb", ""),
+            "Content-Type": "application/x-www-form-urlencoded",
+        },
+    )
+    with opener.open(req, timeout=30) as resp:
+        body = resp.read().decode("utf-8", "replace")
+    # 校验失败时 Jenkins 会 200 回渲染同一张表单，错误信息在 class="error ..." 里
+    err = re.search(r'class="error[^"]*">\s*([^<]+)', body)
+    if err:
+        raise RuntimeError(err.group(1).strip())
+
+
+def ensure_admin() -> None:
+    """确保存在一个真人账号，否则首页永远停在「创建第一个管理员」向导。"""
+    header("Jenkins 管理员账号")
+    ok, d = probe_admin()
+    emit("admin", ok, d)
+    if ok:
+        return
+    up, _ = probe_jenkins_up()
+    if not up:
+        raise RuntimeError("Jenkins 未运行，无法创建管理员账号（请先完成上一步）")
+    try:
+        post_first_account()
+    except Exception as exc:  # noqa: BLE001 - 统一转成可操作提示
+        raise RuntimeError(
+            f"创建管理员失败：{type(exc).__name__}: {exc}\n"
+            f"  可手动打开 {JENKINS_URL}/ 完成向导"
+        ) from exc
+    ok, d = probe_admin()
+    emit("admin", ok, d)
+    if not ok:
+        raise RuntimeError(f"提交成功但账号未生效，请手动打开 {JENKINS_URL}/ 完成向导")
+    say(f"  → 账号 {ADMIN_USER} / 密码 {ADMIN_PASSWORD}")
+    say("  → 该账号用于占掉「首个管理员」，让首页不再跳向导；"
+        "本机只监听 127.0.0.1 且授权策略为 Unsecured。")
+    say(f"  → 想换成自己的：登录后访问 {JENKINS_URL}/user/{ADMIN_USER}/configure ，"
+        "或用 PCA_JENKINS_ADMIN_USER / PCA_JENKINS_ADMIN_PASSWORD 重装")
+
 
 
 def ensure_cli() -> None:
@@ -511,6 +603,7 @@ def check_all() -> int:
         ("jenkins.war", *probe_war()),
         ("jenkins-cli", *probe_cli()),
         ("Jenkins", *probe_jenkins_up()),
+        ("admin", *probe_admin()),
         ("plugins", *probe_plugins()),
         ("job", *probe_job()),
     ]
@@ -534,13 +627,19 @@ def main() -> int:
     ensure_java()
     ensure_war()
     ensure_jenkins()
+    ensure_admin()
     ensure_cli()
     ensure_plugins()
     ensure_job()
     say("\n" + "=" * 60)
     say("  部署完成！")
     say("  · GUI：新开 cmd 输入 autoF → http://127.0.0.1:8765")
-    say(f"  · Jenkins：{JENKINS_URL}/job/{JOB}/")
+    users = human_users()
+    if users:
+        say(f"  · Jenkins：{JENKINS_URL}/ （已有账号 {', '.join(users)}，本次未改动）")
+    else:
+        say(f"  · Jenkins：{JENKINS_URL}/ （账号 {ADMIN_USER} / {ADMIN_PASSWORD}）")
+    say(f"  · 流水线：{JENKINS_URL}/job/{JOB}/")
     say("  · 脚本：src/pin-contract-agent/jenkins/Jenkinsfile.local")
     say("=" * 60)
     return 0

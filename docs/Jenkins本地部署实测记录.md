@@ -75,6 +75,12 @@ bash scripts/start_jenkins_local.sh
 ```
 
 浏览器打开 `http://127.0.0.1:8080`，进入 `io-test-agent` → Build with Parameters。
+
+> **首个管理员**：`install_all.bat` / `bootstrap.py` 会建一个 `admin` 账号（默认口令 `pca-jenkins`，
+> 可用 `PCA_JENKINS_ADMIN_USER` / `PCA_JENKINS_ADMIN_PASSWORD` 覆盖）。原因是 Jenkins 用户数为 0 时，
+> 首页 `GET /` 会 302 到「Create First Admin User」向导，而 `/job/...` 这类深链接在 `Unsecured`
+> 策略下仍能匿名访问 —— 表现为"job 页正常、首页却像要登录"。用 `bash scripts/start_jenkins_local.sh`
+> 手工启动而不跑安装脚本时，需自己在浏览器里完成一次建号。
 Jenkins 命令行（WebSocket 模式）：
 
 ```bash
