@@ -118,11 +118,19 @@
 
 <section class="card" id="s2">
   <h2>2. 实测日志比对</h2>
-  <p class="sub">粘贴 ESP8266 串口输出的 JSON 行，与契约逐脚比对。缺失项按失败处理。</p>
+  <p class="sub">固件从串口打印 JSON 行，与契约逐脚比对，缺失项按失败处理。既能自动采集，也能手动粘贴。</p>
+  <div class="row">
+    <div><label>串口</label><select id="port" style="min-width:140px"><option value="">加载中…</option></select></div>
+    <div><label>波特率</label><input type="number" id="baud" value="115200" style="width:110px"></div>
+    <div><label>采集时长(秒)</label><input type="number" id="secs" value="12" min="2" max="60" style="width:80px"></div>
+    <div><label>板子标识</label><input type="text" id="board" value="ESP8266_NODEMCU" style="width:180px"></div>
+    <button id="capBtn" class="ghost">自动采集并比对</button>
+  </div>
+  <p class="hint">自动采集前会先复位板子（DTR/RTS），固件上电即打印一遍自检结果；采不到时检查串口是否被占用，或用下方手动粘贴。</p>
   <textarea id="log" placeholder='{"id":"U1.16","verdict":"PASS","detail":"toggle ok"}'></textarea>
   <div class="row" style="margin-top:10px">
-    <div><label>板子标识</label><input type="text" id="board" value="ESP8266_NODEMCU" style="width:190px"></div>
-    <button id="cmpBtn">比对</button>
+    <button id="cmpBtn">比对粘贴的日志</button>
+    <span class="hint">手动比对使用第 1 节同一样例生成的契约。</span>
   </div>
   <div id="cmpMsg"></div>
   <div id="cmpResult"></div>
@@ -198,6 +206,37 @@
   <p class="hint">最近产物（避免把旧草稿当新结果）：<span id="aiArtifacts">加载中…</span></p>
 </section>
 
+<section class="card" id="s5">
+  <h2>5. AI Jenkins 自愈闭环 &amp; 文件监控</h2>
+  <p class="sub">
+    把「AI 生成 Jenkinsfile」做成闭环：生成草稿 → 静态门禁 + Groovy 语法检查 → <b>实测一次</b> → 失败自动把原因回喂模型重生成 → 通过后备份并提升为常驻脚本 <code>jenkins/Jenkinsfile.local</code>。
+    第 4 节的「生成草稿」仍是安全的探索入口；本节才会真正改常驻脚本，且随时可回滚。
+  </p>
+  <div class="row">
+    <div><label>实测方式</label><select id="apMode" style="min-width:200px">
+      <option value="local">本地校验链路（快，无需 Jenkins）</option>
+      <option value="jenkins">真实 Jenkins 构建（需先启动 Jenkins）</option>
+    </select></div>
+    <div><label>最多重生成轮数</label><input type="number" id="apRounds" value="3" min="1" max="6" style="width:70px"></div>
+    <button id="apRunBtn">运行闭环</button>
+    <button id="apRollbackBtn" class="ghost">回滚常驻脚本</button>
+    <button id="apStatusBtn" class="ghost">刷新状态</button>
+  </div>
+  <div id="apMsg"></div>
+  <pre id="apOut"></pre>
+  <p class="hint">闭环状态：<span id="apStatus">加载中…</span></p>
+
+  <hr style="border:none;border-top:1px solid #374151;margin:18px 0">
+  <h3 style="margin-top:0">文件变动自动触发测试</h3>
+  <p class="sub">监控数据/知识库/源码/网表等输入文件，一有改动就自动跑一次校验与 mock 比对（不调 AI、不改真值）。产物目录的变化不会自触发。</p>
+  <div class="row">
+    <button id="watchStartBtn" class="ghost">启动监控</button>
+    <button id="watchStopBtn" class="ghost">停止监控</button>
+    <button id="watchStatusBtn" class="ghost">刷新状态</button>
+  </div>
+  <p class="hint" id="watchStatus">加载中…</p>
+</section>
+
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -253,6 +292,13 @@ async function init() {
     '<option value="' + esc(x.key) + '">' + esc(x.label) + "</option>").join("");
   $("gentestSample").innerHTML = '<option value="">（不附带契约）</option>' +
     s.samples.map(x => '<option value="' + esc(x.key) + '">' + esc(x.label) + "</option>").join("");
+  const ports = s.ports || [];
+  // COM1 常是主板保留口，优先选第一个非 COM1 的口（真机多在 COM3）
+  const preferred = ports.find(p => !/^COM1$/i.test(p)) || ports[0] || "COM3";
+  $("port").innerHTML = ports.length
+    ? ports.map(p => '<option value="' + esc(p) + '">' + esc(p) + "</option>").join("")
+    : '<option value="COM3">COM3（未检测到串口，可手输）</option>';
+  $("port").value = preferred;
   presets = s.config.presets || [];
   renderConfig(s.config);
   renderArtifacts(s.artifacts || []);
@@ -500,22 +546,48 @@ $("runBtn").onclick = async () => {
   finally { $("runBtn").disabled = false; }
 };
 
+function renderCmpResult(d, msgId, resultId) {
+  msg(msgId, "结论：" + (d.bad === 0 ? "全部一致" : d.bad + " 项不一致") + "（退出码 " + d.rc + "）", d.bad === 0 ? "ok" : "err");
+  $(resultId).innerHTML =
+    '<div class="grid"><div class="stat"><b>' + d.total + '</b><span>总项</span></div>' +
+    '<div class="stat"><b>' + d.bad + '</b><span>不一致</span></div></div>' +
+    (d.rows && d.rows.length ? '<table><thead><tr><th>引脚</th><th>网络</th><th>期望</th><th>实测</th><th>状态</th></tr></thead><tbody>' +
+      d.rows.map(r => "<tr><td>" + esc(r.id) + "</td><td>" + esc(r.net || "") + "</td><td>" + esc(r.expected) +
+        "</td><td>" + esc(r.observed) + "</td><td><span class='tag " +
+        (r.status === "PASS" ? "ok" : "err") + "'>" + esc(r.status) + "</span></td></tr>").join("") +
+      "</tbody></table>" : "<p class='hint'>没有可展示的比对行。</p>") +
+    (d.report ? '<p class="hint">报告：<code>' + esc(d.report) + "</code></p>" : "");
+}
+
 $("cmpBtn").onclick = async () => {
   msg("cmpMsg", "比对中…", "busy");
   $("cmpResult").innerHTML = "";
   try {
     const d = await api("/api/compare", {sample: $("sample").value, log: $("log").value, board: $("board").value});
-    msg("cmpMsg", "结论：" + (d.bad === 0 ? "全部一致" : d.bad + " 项不一致") + "（退出码 " + d.rc + "）", d.bad === 0 ? "ok" : "err");
-    $("cmpResult").innerHTML =
-      '<div class="grid"><div class="stat"><b>' + d.total + '</b><span>总项</span></div>' +
-      '<div class="stat"><b>' + d.bad + '</b><span>不一致</span></div></div>' +
-      (d.rows.length ? '<table><thead><tr><th>引脚</th><th>网络</th><th>期望</th><th>实测</th><th>状态</th></tr></thead><tbody>' +
-        d.rows.map(r => "<tr><td>" + esc(r.id) + "</td><td>" + esc(r.net) + "</td><td>" + esc(r.expected) +
-          "</td><td>" + esc(r.observed) + "</td><td><span class='tag " +
-          (r.status === "PASS" ? "ok" : "err") + "'>" + esc(r.status) + "</span></td></tr>").join("") +
-        "</tbody></table>" : "<p class='hint'>没有可展示的比对行。</p>") +
-      (d.report ? '<p class="hint">报告：<code>' + esc(d.report) + "</code></p>" : "");
+    renderCmpResult(d, "cmpMsg", "cmpResult");
   } catch (e) { msg("cmpMsg", e.message, "err"); }
+};
+
+$("capBtn").onclick = async () => {
+  const btn = $("capBtn");
+  btn.disabled = true;
+  const secs = Number($("secs").value) || 12;
+  let waited = 0;
+  const tick = setInterval(() => { waited++; msg("cmpMsg", "采集 " + secs + " 秒并比对… 已等待 " + waited + " 秒", "busy"); }, 1000);
+  msg("cmpMsg", "正在复位板子并采集串口（" + secs + " 秒）…", "busy");
+  $("cmpResult").innerHTML = "";
+  try {
+    const d = await api("/api/capture", {
+      sample: $("sample").value, port: $("port").value, baud: Number($("baud").value),
+      seconds: secs, board: $("board").value
+    }, secs * 1000 + 60000);
+    $("log").value = d.log_tail;  // 把采集到的原始行回填到文本框，便于留档/手工复核
+    renderCmpResult(d, "cmpMsg", "cmpResult");
+    msg("cmpMsg", "采集 " + d.raw_lines + " 行（有效观测 " + d.observations + " 条）· " +
+        (d.bad === 0 ? "全部一致" : d.bad + " 项不一致") + " · 日志：" + d.log_path,
+        d.bad === 0 ? "ok" : "err");
+  } catch (e) { msg("cmpMsg", e.message, "err"); }
+  finally { clearInterval(tick); btn.disabled = false; }
 };
 
 /* ---------------------------------------------------------------- AI 工作流 */
@@ -614,7 +686,67 @@ $("adviceBtn").onclick = async () => {
   } catch (e) { aiFail(e); } finally { aiDone(); }
 };
 
+/* ---------------------------------------------------------------- 第5节：自愈闭环 + 文件监控 */
+function renderApStatus(d) {
+  const last = d.last || {};
+  const ok = last.ok === true;
+  $("apStatus").innerHTML = last && Object.keys(last).length
+    ? "最近闭环：" + (ok ? "<span class='tag ok'>通过并已提升</span>" : "<span class='tag err'>未通过（常驻脚本未改动）</span>") +
+      " · " + (last.rounds || 0) + " 轮 · 端点 " + esc(last.provider || "?") + " / " + esc(last.model || "?") +
+      " · 备份 " + (d.backups || []).length + " 份"
+    : "尚未运行过闭环";
+}
+
+$("apRunBtn").onclick = async () => {
+  const btn = $("apRunBtn");
+  btn.disabled = true;
+  let waited = 0;
+  const tick = setInterval(() => { waited++; msg("apMsg", "闭环运行中（生成→门禁→实测→必要时回喂重生成）… 已等待 " + waited + " 秒", "busy"); }, 1000);
+  msg("apMsg", "闭环启动中…", "busy");
+  $("apOut").textContent = "";
+  try {
+    const d = await api("/api/autopilot/run", {mode: $("apMode").value, max_rounds: Number($("apRounds").value) || 3}, 600000);
+    $("apOut").textContent = (d.log || []).join("\n") + "\n\n" +
+      (d.history || []).map(h => "第" + h.round + "轮 [" + h.stage + "] " + (h.ok ? "OK" : (h.detail || "").slice(0, 160))).join("\n");
+    msg("apMsg", d.ok
+      ? "闭环通过（第 " + d.rounds + " 轮）：已备份并提升为 " + (d.promoted ? d.promoted.promoted : "常驻脚本")
+      : "闭环未通过：" + d.rounds + " 轮后常驻脚本保持不变，详见输出", d.ok ? "ok" : "err");
+    api("/api/autopilot/status", {}).then(renderApStatus).catch(() => {});
+  } catch (e) { msg("apMsg", e.message, "err"); }
+  finally { clearInterval(tick); btn.disabled = false; }
+};
+
+$("apRollbackBtn").onclick = async () => {
+  try {
+    const d = await api("/api/autopilot/rollback", {});
+    msg("apMsg", "已回滚：" + d.restored + " ← " + d.from, "ok");
+    api("/api/autopilot/status", {}).then(renderApStatus).catch(() => {});
+  } catch (e) { msg("apMsg", "回滚失败：" + e.message, "err"); }
+};
+
+$("apStatusBtn").onclick = async () => {
+  try { renderApStatus(await api("/api/autopilot/status", {})); } catch (e) { msg("apMsg", e.message, "err"); }
+};
+
+function renderWatch(d) {
+  $("watchStatus").innerHTML = (d.running ? "<span class='tag ok'>运行中</span>" : "<span class='tag'>已停止</span>") +
+    " · 监控 " + (d.files || 0) + " 个文件 · 已触发 " + (d.runs || 0) + " 次" +
+    (d.last_trigger ? " · 最近触发 " + esc(d.last_trigger) + "（" + esc(d.last_result || "") + "）" : "");
+}
+$("watchStartBtn").onclick = async () => {
+  try { renderWatch(await api("/api/watch/start", {})); } catch (e) { msg("watchStatus", e.message, "err"); }
+};
+$("watchStopBtn").onclick = async () => {
+  try { renderWatch(await api("/api/watch/stop", {})); } catch (e) { msg("watchStatus", e.message, "err"); }
+};
+$("watchStatusBtn").onclick = async () => {
+  try { renderWatch(await api("/api/watch/status", {})); } catch (e) { msg("watchStatus", e.message, "err"); }
+};
+
 init().catch(e => msg("ver", e.message, "err"));
+// 第5节状态异步加载，不阻塞主界面
+api("/api/autopilot/status", {}).then(renderApStatus).catch(() => {});
+api("/api/watch/status", {}).then(renderWatch).catch(() => {});
 </script>
 </body>
 </html>

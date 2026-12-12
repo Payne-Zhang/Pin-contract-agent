@@ -428,6 +428,40 @@ def cmd_jenkinsgen(args) -> int:
     return 0
 
 
+def cmd_autopilot(args) -> int:
+    """AI Jenkins 自愈闭环：生成→门禁→实测→失败回喂→通过后提升为常驻脚本。"""
+    from pincontract import autopilot
+    from webgui.server import autopilot_run
+
+    mode = getattr(args, "mode", "local")
+    if mode not in ("local", "jenkins"):
+        print("[错误] --mode 只能是 local 或 jenkins", file=sys.stderr)
+        return 2
+    result = autopilot_run(mode=mode, max_rounds=int(getattr(args, "rounds", 3)))
+    for line in result.get("log", []):
+        print(line)
+    if result.get("ok"):
+        print(f"[完成] 第 {result.get('rounds')} 轮通过并已提升为常驻脚本：{autopilot.PROMOTE_TARGET}")
+        print(f"回滚：python -m pincontract.cli autopilot-rollback")
+        return 0
+    print(f"[失败] {result.get('rounds')} 轮均未通过，常驻脚本未被改动：", file=sys.stderr)
+    for h in result.get("history", []):
+        print(f"  第{h['round']}轮 {h['stage']}: {h.get('detail', '')[:200]}", file=sys.stderr)
+    return 1
+
+
+def cmd_autopilot_rollback(args) -> int:
+    """回滚到最近一次提升前的 Jenkinsfile.local 备份。"""
+    from pincontract import autopilot
+    try:
+        out = autopilot.rollback()
+    except RuntimeError as e:
+        print(f"[错误] {e}", file=sys.stderr)
+        return 1
+    print(f"已回滚：{out['restored']} ← {out['from']}")
+    return 0
+
+
 def cmd_advice(args) -> int:
     """LLM 决策建议：只写 reports/agent_advice.md，不修改任何真值文件。"""
     try:
@@ -546,6 +580,15 @@ def build_parser() -> argparse.ArgumentParser:
     jg = sp.add_parser("jenkins-gen", help="AI 生成 Jenkinsfile 草稿（不覆盖现有）")
     jg.add_argument("--config", help="模型 API 配置路径")
     jg.set_defaults(func=cmd_jenkinsgen)
+
+    ap = sp.add_parser("autopilot", help="AI Jenkins 自愈闭环（生成→实测→失败回喂→通过后提升）")
+    ap.add_argument("--mode", default="local", choices=["local", "jenkins"],
+                    help="local=本地实测链路；jenkins=触发真实 Jenkins 构建")
+    ap.add_argument("--rounds", type=int, default=3, help="最多回喂重生成轮数")
+    ap.set_defaults(func=cmd_autopilot)
+
+    arb = sp.add_parser("autopilot-rollback", help="回滚最近一次 autopilot 提升的 Jenkinsfile.local")
+    arb.set_defaults(func=cmd_autopilot_rollback)
 
     a = sp.add_parser("all", help="freeze+check+contract+firmware 一把跑")
     common(a)

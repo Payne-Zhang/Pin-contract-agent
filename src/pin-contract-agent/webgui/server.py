@@ -48,6 +48,9 @@ from pincontract.apihub import (  # noqa: E402
     save_config,
 )
 from pincontract.wiki import build_wiki  # noqa: E402
+from pincontract.serial_capture import capture_serial, save_log  # noqa: E402
+from pincontract import autopilot  # noqa: E402
+from pincontract.filewatch import Watcher, read_state as read_watch_state  # noqa: E402
 
 SAMPLES: dict[str, dict[str, str]] = {
     "esp8266_fixed": {
@@ -204,6 +207,156 @@ def run_compare(sample: str, log_text: str, board: str) -> dict[str, Any]:
         "total": len(rows),
         "bad": sum(1 for r in rows if str(r.get("status", "PASS")) != "PASS"),
         "report": str(report) if report.is_file() else "",
+    }
+
+
+def local_probe(_code: str, _draft: Path) -> dict[str, Any]:
+    """实测探针（本地）：跑一遍完整确定性链路 + mock 采集 + 比对。
+
+    这是「编译实测一次」在无 Jenkins 环境下的落地：验证的是链路能否闭合，
+    不是验证草稿 Groovy 的字面内容（那由门禁 + 语法检查负责）。
+    真机板级结论仍以 scripts/run_hardware_test.sh 为准。
+    """
+    sample = "esp8266_fixed"
+    pipe = run_pipeline(sample, "autopilot", 0.9)
+    if pipe["issues"]["errors"]:
+        return {"ok": False, "detail": f"静态校验 {pipe['issues']['errors']} 个 ERROR"}
+    # mock 采集：读本次生成的探针表（与 expected 同源），不读 expected.json，避免自证
+    probes = BUILD_ROOT / sample / "firmware" / "board_pins.c"
+    r = subprocess.run(
+        [sys.executable, "scripts/mock_selftest.py", "--input", str(probes)],
+        cwd=ROOT, env=ENV, capture_output=True, text=True, timeout=120,
+    )
+    if r.returncode != 0:
+        return {"ok": False, "detail": f"mock 自检失败：{(r.stderr or r.stdout)[-500:]}"}
+    cmp = run_compare(sample, r.stdout, "AUTOPILOT_MOCK")
+    return {
+        "ok": cmp["bad"] == 0,
+        "detail": f"流水线 PASS · mock 采集比对 {cmp['total'] - cmp['bad']}/{cmp['total']} · rc={cmp['rc']}",
+    }
+
+
+def jenkins_probe(code: str, draft: Path) -> dict[str, Any]:
+    """实测探针（Jenkins）：把草稿临时放到 job 脚本路径，触发一次构建并等结果。
+
+    用完恢复原脚本，避免「实测」本身把草稿变成常驻。
+    """
+    import urllib.error as ue
+    import urllib.request as ur
+
+    base = os.environ.get("PCA_JENKINS_URL", "http://127.0.0.1:8080")
+    token = os.environ.get("PCA_JENKINS_TOKEN", "")
+    target = autopilot.PROMOTE_TARGET
+    original = target.read_bytes() if target.is_file() else None
+    tmp = draft.with_suffix(".jenkins-new")
+    tmp.write_text(code, encoding="utf-8")
+    try:
+        target.write_bytes(tmp.read_bytes())
+        req = ur.Request(f"{base}/job/io-test-agent/build", method="POST")
+        if token:
+            req.add_header("Authorization", f"Bearer {token}")
+        with ur.urlopen(req, timeout=10) as resp:
+            if resp.status not in (200, 201, 204):
+                return {"ok": False, "detail": f"触发构建返回 HTTP {resp.status}"}
+        # 轮询最近一次构建结果，最多 5 分钟
+        deadline = time.time() + 300
+        while time.time() < deadline:
+            time.sleep(4)
+            try:
+                r = ur.Request(f"{base}/job/io-test-agent/lastBuild/api/json")
+                if token:
+                    r.add_header("Authorization", f"Bearer {token}")
+                with ur.urlopen(r, timeout=8) as resp:
+                    d = json.loads(resp.read().decode("utf-8", "replace"))
+            except Exception:  # noqa: BLE001
+                continue
+            if d.get("building"):
+                continue
+            return {"ok": d.get("result") == "SUCCESS",
+                    "detail": f"Jenkins 构建 #{d.get('number')} → {d.get('result')}"}
+        return {"ok": False, "detail": "等待 Jenkins 构建超时（5 分钟）"}
+    except (ue.URLError, OSError) as exc:
+        return {"ok": False, "detail": f"Jenkins 不可达：{exc}"}
+    finally:
+        tmp.unlink(missing_ok=True)
+        if original is None:
+            target.unlink(missing_ok=True)
+        else:
+            target.write_bytes(original)  # 实测结束恢复，是否常驻由闭环决定
+
+
+def autopilot_run(mode: str = "local", max_rounds: int = 3) -> dict[str, Any]:
+    """跑一次自愈闭环。mode=local 用本地实测，mode=jenkins 用真实 Jenkins 构建。"""
+    lines: list[str] = []
+    def generate(feedback: str) -> dict[str, Any]:
+        return generate_jenkins(
+            out_dir=autopilot.AUTOROOT / "ai", feedback=feedback,
+        )
+    probe = jenkins_probe if mode == "jenkins" else local_probe
+    result = autopilot.self_heal_cycle(
+        generate, probe, max_rounds=max_rounds,
+        draft_path=autopilot.AUTOROOT / "Jenkinsfile.draft",
+        log=lines.append,
+    )
+    result["mode"] = mode
+    result["log"] = lines
+    (autopilot.AUTOROOT).mkdir(parents=True, exist_ok=True)
+    (autopilot.AUTOROOT / "last_result.json").write_text(
+        json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return result
+
+
+def trigger_check() -> dict[str, Any]:
+    """文件变动触发动作：跑一次确定性校验 + mock 比对，返回可展示的结果。"""
+    pipe = run_pipeline("esp8266_fixed", "autopilot", 0.9)
+    probes = BUILD_ROOT / "esp8266_fixed" / "firmware" / "board_pins.c"
+    r = subprocess.run(
+        [sys.executable, "scripts/mock_selftest.py", "--input", str(probes)],
+        cwd=ROOT, env=ENV, capture_output=True, text=True, timeout=120,
+    )
+    cmp = run_compare("esp8266_fixed", r.stdout, "AUTOPILOT_MOCK")
+    return {"ok": pipe["issues"]["errors"] == 0 and cmp["bad"] == 0,
+            "total": cmp["total"], "bad": cmp["bad"], "rc": cmp["rc"],
+            "errors": pipe["issues"]["errors"]}
+
+
+WATCHER = Watcher(trigger_check)
+
+
+def list_ports() -> list[str]:
+    """列出本机串口，供前端下拉；无 pyserial 时返回空列表。"""
+    try:
+        from serial.tools import list_ports as lp
+        return [p.device for p in lp.comports()]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def capture_and_compare(sample: str, port: str, baud: int, seconds: float, board: str) -> dict[str, Any]:
+    """自动采集串口 → 直接比对契约。观测值来自板子，期望值来自冻结契约。"""
+    if sample not in SAMPLES:
+        raise ValueError(f"未知样例: {sample}")
+    expected = BUILD_ROOT / sample / "firmware" / "expected.json"
+    if not expected.is_file():
+        raise RuntimeError("请先对同一样例运行一次流水线，生成 expected.json")
+    secs = max(2.0, min(60.0, float(seconds)))
+    cap = capture_serial(port or "COM3", int(baud or 115200), secs)
+    if cap.get("error"):
+        raise RuntimeError(cap["error"])
+    REPORTS_ROOT.mkdir(parents=True, exist_ok=True)
+    log_path = save_log(cap["log_text"], REPORTS_ROOT / f"{sample}_serial.log")
+    # 复用现有比对：把采集到的日志当输入，不经过浏览器手工粘贴
+    cmp = run_compare(sample, cap["log_text"], board or "ESP8266_NODEMCU")
+    return {
+        "port": port, "baud": baud, "seconds": secs,
+        "raw_lines": len(cap["raw_lines"]),
+        "observations": cap["observations"],
+        "log_path": _rel(log_path),
+        "log_tail": "\n".join(cap["raw_lines"][-12:]),
+        "compare": cmp,
+        "rc": cmp["rc"], "bad": cmp["bad"], "total": cmp["total"], "rows": cmp["rows"],
+        "report": cmp["report"],
     }
 
 
@@ -437,9 +590,12 @@ class Handler(BaseHTTPRequestHandler):
                     "samples": [{"key": k, "label": v["label"]} for k, v in SAMPLES.items()],
                     "review_targets": [{"key": k, "label": v["label"]} for k, v in REVIEW_TARGETS.items()],
                     "config": public_config(load_config()),
+                    "ports": list_ports(),
                     "latest_build": latest_build(),
                     "artifacts": artifacts(),
                 })
+            elif path == "/api/ports":
+                self._json({"ports": list_ports()})
             elif path == "/api/config":
                 self._json(public_config(load_config()))
             else:
@@ -461,6 +617,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(run_compare(
                     str(body.get("sample", "")),
                     str(body.get("log", "")),
+                    str(body.get("board", "")),
+                ))
+            elif path == "/api/capture":
+                self._json(capture_and_compare(
+                    str(body.get("sample", "")),
+                    str(body.get("port") or "COM3"),
+                    int(body.get("baud", 115200)),
+                    float(body.get("seconds", 12)),
                     str(body.get("board", "")),
                 ))
             elif path == "/api/config":
@@ -522,6 +686,31 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(ai_gentest(str(body.get("sample", ""))))
             elif path == "/api/ai/jenkins":
                 self._json(ai_jenkins())
+            elif path == "/api/autopilot/run":
+                self._json(autopilot_run(
+                    str(body.get("mode") or "local"),
+                    int(body.get("max_rounds", 3)),
+                ))
+            elif path == "/api/autopilot/rollback":
+                self._json(autopilot.rollback())
+            elif path == "/api/watch/start":
+                self._json(WATCHER.start())
+            elif path == "/api/watch/stop":
+                self._json(WATCHER.stop())
+            elif path == "/api/watch/status":
+                self._json(read_watch_state())
+            elif path == "/api/autopilot/status":
+                last = _read_json(autopilot.AUTOROOT / "last_result.json") or {}
+                backups = sorted(
+                    autopilot.BACKUP_DIR.glob(f"{autopilot.PROMOTE_TARGET.stem}.*.bak"),
+                    key=lambda p: p.stat().st_mtime, reverse=True,
+                ) if autopilot.BACKUP_DIR.is_dir() else []
+                self._json({
+                    "last": last,
+                    "backups": [{"name": b.name, "mtime": datetime.fromtimestamp(
+                        b.stat().st_mtime).strftime("%m-%d %H:%M")} for b in backups[:8]],
+                    "promoted": autopilot.PROMOTE_TARGET.is_file(),
+                })
             else:
                 self._json({"error": "not found"}, 404)
         except AllProvidersFailed as exc:

@@ -720,6 +720,125 @@ def test_duplicate_launch_is_not_an_error() -> None:
     print("  T20 通过：重复启动被友好拦下（退出码 0，不起第二个实例）")
 
 
+def test_serial_capture_extracts_json_lines() -> None:
+    """假串口验证采集器：只认含 id/verdict 的 JSON 行，事件行忽略，日志可送比对。"""
+    from pincontract.serial_capture import capture_serial
+
+    payload = [
+        b'{"event":"boot","platform":"esp8266"}',
+        b'{"id":"D1.1","verdict":"PASS","detail":"toggle ok"}',
+        b'{"id":"U1.6","verdict":"FAIL","detail":"stuck"}',
+        b"garbage \xff bytes",
+        b'{"event":"done"}',
+    ]
+
+    class FakeSer:
+        def __init__(self):
+            self.i = 0
+            self.dtr = False
+            self.rts = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def reset_input_buffer(self):
+            pass
+
+        def readline(self):
+            if self.i >= len(payload):
+                return b""
+            v = payload[self.i]
+            self.i += 1
+            return v
+
+    class Clock:
+        def __init__(self):
+            self.t = 0.0
+
+        def __call__(self):
+            self.t += 0.1
+            return self.t
+
+    cap = capture_serial("COM9", 115200, 1.0,
+                         reader_factory=lambda p, b: FakeSer(),
+                         sleep_fn=lambda s: None, now_fn=Clock())
+    assert cap["observations"] == 2, cap
+    assert len(cap["json_lines"]) == 2
+    assert '{"id":"U1.6","verdict":"FAIL","detail":"stuck"}' in cap["log_text"]
+    print("  T21 通过：串口采集只提取有效观测 JSON 行")
+
+
+def test_autopilot_gate_retry_and_promote(tmp=None) -> None:
+    """自愈闭环：门禁不过不提升、失败回喂、通过后提升且可回滚，全程不碰真值。"""
+    import tempfile
+    from unittest.mock import patch
+
+    from pincontract import autopilot
+
+    GOOD = ("pipeline { agent any stages { stage('freeze') { steps { echo 'freeze' } } "
+            "stage('check') { steps { echo 'check' } } } "
+            "triggers { pollSCM('H/5 * * * *') } }")
+    feedbacks: list[str] = []
+    calls = {"n": 0}
+
+    def fake_gen(feedback: str) -> dict:
+        feedbacks.append(feedback)
+        calls["n"] += 1
+        # 第一轮故意给坏草稿（缺 check），第二轮给好的
+        code = "pipeline { stages { stage('freeze'){} } }" if calls["n"] == 1 else GOOD
+        return {"code": code, "provider": "fake", "model": "fake"}
+
+    def fake_probe(code: str, draft: Path) -> dict:
+        return {"ok": True, "detail": "mock 比对 3/3"}
+
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        target = td / "jenkins" / "Jenkinsfile.local"
+        target.parent.mkdir(parents=True)
+        target.write_text("ORIGINAL\n", encoding="utf-8")
+        baks = td / "backups"
+        baks.mkdir()
+        # 绕过 groovy jar（本测试只验编排逻辑）
+        with patch.object(autopilot, "PROMOTE_TARGET", target), \
+             patch.object(autopilot, "BACKUP_DIR", baks), \
+             patch.object(autopilot, "groovy_syntax_check", return_value={"status": "skip", "detail": ""}):
+            result = autopilot.self_heal_cycle(
+                fake_gen, fake_probe, max_rounds=3,
+                draft_path=td / "draft.groovy",
+            )
+        assert result["ok"] is True, result
+        assert result["rounds"] == 2, result
+        assert feedbacks[0] == "" and "check" in feedbacks[1], feedbacks
+        assert "freeze" in target.read_text(encoding="utf-8") and "check" in target.read_text(encoding="utf-8")
+        assert len(list(baks.glob("*.bak"))) == 1, "提升前必须留备份"
+        with patch.object(autopilot, "PROMOTE_TARGET", target), \
+             patch.object(autopilot, "BACKUP_DIR", baks):
+            rb = autopilot.rollback()
+        assert rb["restored"] == str(target)
+        assert target.read_text(encoding="utf-8").strip() == "ORIGINAL"
+    print("  T22 通过：自愈闭环门禁拦截→反馈回喂→提升→回滚")
+
+
+def test_autopilot_never_promotes_when_gate_fails() -> None:
+    """门禁始终不过时绝不提升常驻脚本（ protecting truth boundary）。"""
+    from unittest.mock import patch
+    from pincontract import autopilot
+
+    with patch.object(autopilot, "groovy_syntax_check", return_value={"status": "skip", "detail": ""}):
+        probs = autopilot.validate_draft("pipeline { stages { echo 'hi' } }")
+    assert any("freeze" in p for p in probs), probs
+    assert any("check" in p for p in probs), probs
+    # 带 || true 的 check 必须被拦
+    bad = "pipeline { stages { stage('freeze'){} stage('check'){ sh 'check || true' } } triggers{pollSCM('x')} }"
+    with patch.object(autopilot, "groovy_syntax_check", return_value={"status": "skip", "detail": ""}):
+        probs2 = autopilot.validate_draft(bad)
+    assert any("|| true" in p for p in probs2), probs2
+    print("  T23 通过：门禁拦截弱化了校验的草稿")
+
+
 # ---------------------------------------------------------------- runner
 
 def main() -> int:
@@ -746,6 +865,9 @@ def main() -> int:
         test_ai_jenkinsfile_draft_preserves_gates,
         test_provider_probe_distinguishes_rate_limit,
         test_duplicate_launch_is_not_an_error,
+        test_serial_capture_extracts_json_lines,
+        test_autopilot_gate_retry_and_promote,
+        test_autopilot_never_promotes_when_gate_fails,
     ]
     failed = 0
     print(f"运行 {len(tests)} 个测试案例\n")

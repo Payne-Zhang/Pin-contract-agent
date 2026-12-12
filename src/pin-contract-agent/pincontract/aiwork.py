@@ -575,19 +575,30 @@ def generate_jenkins(
     out_dir: Path | None = None,
     config_path: Path | str | None = None,
     wiki_out: Path | None = None,
+    feedback: str = "",
 ) -> dict[str, Any]:
-    """需求4：AI 生成或更新 Jenkins 流水线脚本草稿。不覆盖现有 Jenkinsfile。"""
+    """需求4：AI 生成或更新 Jenkins 流水线脚本草稿。不覆盖现有 Jenkinsfile。
+
+    feedback：自愈闭环上一轮的失败原因（静态门禁问题或实测失败详情）。
+    非空时显式要求模型针对这些问题修订，而不是原样重吐。
+    """
     wiki_text = context_for_ai(wiki_out)
     current = ROOT / "jenkins" / "Jenkinsfile"
     current_text = current.read_text(encoding="utf-8")[:4000] if current.is_file() else "(无)"
 
+    user_msg = (
+        "当前 Jenkinsfile：\n" + current_text
+        + "\n\n源码树 wiki：\n" + wiki_text[:10000]
+        + "\n\n请生成加入代码变动自动触发与资源限制后的 Jenkinsfile 草稿（仅一个 Groovy 代码块）。"
+    )
+    if feedback:
+        user_msg += (
+            "\n\n【上一版未通过，必须针对以下具体问题修订，不要重复同样的错误】\n"
+            + feedback[:3000]
+        )
     messages = [
         {"role": "system", "content": JENKINS_GEN_SYSTEM},
-        {"role": "user", "content": (
-            "当前 Jenkinsfile：\n" + current_text
-            + "\n\n源码树 wiki：\n" + wiki_text[:10000]
-            + "\n\n请生成加入代码变动自动触发与资源限制后的 Jenkinsfile 草稿（仅一个 Groovy 代码块）。"
-        )},
+        {"role": "user", "content": user_msg},
     ]
     result: ChatResult | None = None
     code = ""
@@ -615,10 +626,11 @@ def generate_jenkins(
         if result.provider not in bad_providers:
             bad_providers.append(result.provider)
         if attempt < 2:
+            retry_problem = (feedback + "；" if feedback else "") + problem
             messages = messages + [
                 {"role": "assistant", "content": result.text[:4000]},
                 {"role": "user", "content": (
-                    f"上面的流水线不合格（{problem}）。请重新输出完整 Groovy 代码块："
+                    f"上面的流水线不合格（{retry_problem}）。请重新输出完整 Groovy 代码块："
                     "必须保留 freeze（人工签核）与 check（校验，失败要 fail 流水线）两个 stage，"
                     "并加 pollSCM 自动触发、按变更路径条件执行、资源限制；不得写 jenkins/Jenkinsfile 本身。"
                 )},
