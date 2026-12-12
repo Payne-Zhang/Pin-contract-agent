@@ -91,8 +91,37 @@
   .subtask:first-of-type { border-top: 0; padding-top: 0; }
   .subtask h3 { margin: 0 0 8px; font-size: 13px; font-weight: 650; }
   .subtask .desc { color: var(--muted); font-size: 11px; margin: 0 0 8px; }
+  /* 折叠卡片：标题点击展开/收起 */
+  .card.collapsible > h2 { cursor: pointer; user-select: none; display: flex; align-items: center; gap: 8px; }
+  .card.collapsible > h2::before { content: "▾"; color: var(--muted); font-size: 13px; transition: transform .18s; }
+  .card.collapsible.folded > h2::before { transform: rotate(-90deg); }
+  .card.collapsible.folded > h2 { margin-bottom: 0; }
+  .card.collapsible.folded > .sub,
+  .card.collapsible.folded > .fold-body { display: none; }
+  .fold-badge { margin-left: auto; font-size: 11px; font-weight: 400; color: var(--muted); }
+  /* 3D 代码星图 */
+  .graph-wrap { position: relative; margin-top: 10px; border: 1px solid var(--border);
+    border-radius: 8px; background: radial-gradient(circle at 50% 42%, #111a2e 0%, #0a1020 55%, #070b16 100%);
+    overflow: hidden; }
+  #graphCanvas { display: block; width: 100%; height: 480px; cursor: grab; }
+  #graphCanvas:active { cursor: grabbing; }
+  .graph-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    padding: 10px 12px; background: #f9fafb; border-bottom: 1px solid var(--border); }
+  .graph-bar input[type=text] { min-width: 230px; }
+  .graph-legend { display: flex; flex-wrap: wrap; gap: 12px; padding: 8px 12px;
+    font-size: 11px; color: #cbd5e1; border-top: 1px solid #1e293b; }
+  .graph-legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; }
+  .graph-info { position: absolute; left: 12px; top: 12px; color: #e2e8f0; font-size: 12px;
+    background: rgba(10,16,32,.82); border: 1px solid #1e293b; border-radius: 6px;
+    padding: 6px 10px; max-width: 320px; pointer-events: none; line-height: 1.5; }
+  .graph-tip { position: absolute; pointer-events: none; display: none; z-index: 5;
+    background: rgba(10,16,32,.94); border: 1px solid #334155; color: #e2e8f0;
+    border-radius: 6px; padding: 7px 10px; font-size: 11px; max-width: 300px; line-height: 1.5; }
+  .graph-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: #64748b; font-size: 13px; pointer-events: none; }
   @media (max-width: 980px) {
     .provider { grid-template-columns: 1fr 1fr; }
+    #graphCanvas { height: 380px; }
   }
 </style>
 </head>
@@ -136,8 +165,9 @@
   <div id="cmpResult"></div>
 </section>
 
-<section class="card" id="s3">
-  <h2>3. 模型 API 配置</h2>
+<section class="card collapsible folded" id="s3">
+  <h2>3. 模型 API 配置 <span class="fold-badge" id="cfgBadge">点击展开 · 已折叠</span></h2>
+  <div class="fold-body">
   <p class="sub">平台与模型都用下拉框选，选完自动带出 base_url 和候选模型。auto = 按优先级自动切换（429/5xx/网络错误自动跳下一个）；single = 只用指定端点。密钥只存本地，不回显。</p>
   <div class="row">
     <label><input type="radio" name="mode" value="auto"> 自动切换</label>
@@ -155,6 +185,7 @@
   <div id="cfgResult"></div>
   <div id="cfgMsg"></div>
   <p class="hint">密钥申请入口在每个端点行内给出。若某项填 <code>env:变量名</code>，则从环境变量读取，配置文件里不留明文。</p>
+  </div><!-- /fold-body -->
 </section>
 
 <section class="card" id="s4">
@@ -166,8 +197,30 @@
 
   <div class="subtask">
     <h3>① 代码树 Wiki（给 AI 准备上下文）</h3>
-    <p class="desc">纯 AST 扫描，不调用模型：把模块 / 类 / 函数 / 依赖抽成 wiki，供②③④当输入。</p>
+    <p class="desc">纯 AST 扫描，不调用模型：把模块 / 类 / 函数 / 依赖抽成 wiki，供②③④当输入。扫描后可点「生成 3D 星图」看球状依赖关系，按名字搜索并高亮代码路径。</p>
     <button id="wikiBtn" class="ghost mini">扫描源码树</button>
+    <button id="graphBtn" class="ghost mini">生成 3D 星图</button>
+    <div class="graph-wrap" id="graphWrap" style="display:none">
+      <div class="graph-bar">
+        <input type="text" id="graphSearch" placeholder="搜索模块 / 类 / 函数，如 compare、serial_capture、build_wiki">
+        <button id="graphFocus" class="mini">高亮路径</button>
+        <button id="graphClear" class="ghost mini">清除高亮</button>
+        <button id="graphReset" class="ghost mini">重置视角</button>
+        <span class="hint" id="graphStat"></span>
+      </div>
+      <canvas id="graphCanvas"></canvas>
+      <div class="graph-info" id="graphInfo">拖拽旋转 · 滚轮缩放 · 点节点看详情</div>
+      <div class="graph-tip" id="graphTip"></div>
+      <div class="graph-empty" id="graphEmpty">点上方「生成 3D 星图」加载代码树结构</div>
+      <div class="graph-legend">
+        <span><i style="background:#60a5fa"></i>模块</span>
+        <span><i style="background:#a78bfa"></i>类</span>
+        <span><i style="background:#34d399"></i>函数</span>
+        <span><i style="background:#fbbf24"></i>方法</span>
+        <span style="color:#f87171">━ 依赖(import)</span>
+        <span style="color:#64748b">━ 归属(has)</span>
+      </div>
+    </div>
   </div>
 
   <div class="subtask">
@@ -639,7 +692,8 @@ $("wikiBtn").onclick = async () => {
       "[" + t.label + "] " + t.module_count + " 个模块\n" +
       t.modules.map(m => "  " + m.path + "  (类 " + m.classes + " / 函数 " + m.functions + ")").join("\n")
     ).join("\n\n");
-    aiOk("共 " + d.module_count + " 个模块 · 产物：" + d.md + " , " + d.json,
+    aiOk("共 " + d.module_count + " 个模块 · 产物：" + d.md + " , " + d.json +
+         " · 可点上方「生成 3D 星图」查看球状依赖关系",
          lines || "(没有扫到 Python 模块)");
   } catch (e) { aiFail(e); } finally { aiDone(); }
 };
@@ -742,6 +796,343 @@ $("watchStopBtn").onclick = async () => {
 $("watchStatusBtn").onclick = async () => {
   try { renderWatch(await api("/api/watch/status", {})); } catch (e) { msg("watchStatus", e.message, "err"); }
 };
+
+/* ============================================================
+   第 3 节折叠（默认折叠，减少页面占用；状态存 localStorage）
+   ============================================================ */
+(function () {
+  const card = $("s3");
+  const badge = $("cfgBadge");
+  let folded = true;
+  try { folded = localStorage.getItem("autof.s3.folded") !== "0"; } catch (_) {}
+  function apply() {
+    card.classList.toggle("folded", folded);
+    badge.textContent = folded ? "点击展开 · 已折叠" : "点击收起 · 展开中";
+    try { localStorage.setItem("autof.s3.folded", folded ? "1" : "0"); } catch (_) {}
+    if (!folded) setTimeout(resizeGraph, 60);
+  }
+  card.querySelector("h2").addEventListener("click", () => { folded = !folded; apply(); });
+  apply();
+})();
+
+/* ============================================================
+   代码 3D 星图：原生 Canvas 2D + 手写 3D 力导向 + 透视投影
+   零外部依赖（本地离线运行），数据来自 /api/wiki/graph
+   ============================================================ */
+const Graph = {
+  nodes: [], edges: [], byId: new Map(), adj: new Map(),
+  pos: [], vel: [], ready: false, raf: null,
+  rotX: -0.32, rotY: 0.4, zoom: 1, focal: 620,
+  dragging: false, lastX: 0, lastY: 0, hover: -1, selected: -1,
+  highlighted: new Set(), pathEdges: new Set(),
+  typeColor: {module:"#60a5fa", class:"#a78bfa", function:"#34d399", method:"#fbbf24"},
+  typeSize: {module:7.5, class:5.5, function:4, method:3},
+};
+
+function graphResize() {
+  const c = $("graphCanvas"), wrap = $("graphWrap");
+  if (!wrap || wrap.style.display === "none") return;
+  const ratio = window.devicePixelRatio || 1;
+  const w = wrap.clientWidth, h = $("graphCanvas").clientHeight || 480;
+  c.width = Math.max(1, Math.round(w * ratio));
+  c.height = Math.max(1, Math.round(h * ratio));
+  Graph._cssW = w; Graph._cssH = h; Graph._ratio = ratio;
+}
+// alias used by fold handler
+function resizeGraph() { graphResize(); }
+
+async function loadGraph() {
+  const wrap = $("graphWrap");
+  wrap.style.display = "block";
+  graphResize();
+  $("graphEmpty").style.display = "flex";
+  $("graphEmpty").textContent = "正在读取代码树结构…";
+  try {
+    const d = await api("/api/wiki/graph", null, 60000);
+    Graph.nodes = d.nodes || [];
+    Graph.edges = d.edges || [];
+    if (!Graph.nodes.length) throw new Error("没有节点数据");
+    Graph.byId = new Map(Graph.nodes.map((n, i) => [n.id, i]));
+    Graph.adj = new Map(Graph.nodes.map(n => [n.id, []]));
+    for (const e of Graph.edges) {
+      if (!Graph.adj.has(e.s) || !Graph.adj.has(e.t)) continue;
+      Graph.adj.get(e.s).push({to: e.t, k: e.k});
+      Graph.adj.get(e.t).push({to: e.s, k: e.k});
+    }
+    // 初始球面分布
+    const N = Graph.nodes.length, R = Math.max(150, Math.sqrt(N) * 26);
+    Graph.pos = []; Graph.vel = [];
+    for (let i = 0; i < N; i++) {
+      const t = (i + 0.5) / N, phi = Math.acos(1 - 2 * t), th = Math.PI * (1 + Math.sqrt(5)) * i;
+      const jitter = 0.82 + 0.36 * ((i * 7919 % 97) / 97);
+      Graph.pos.push({
+        x: R * jitter * Math.sin(phi) * Math.cos(th),
+        y: R * jitter * Math.cos(phi),
+        z: R * jitter * Math.sin(phi) * Math.sin(th),
+      });
+      Graph.vel.push({x:0, y:0, z:0});
+    }
+    Graph.ready = true;
+    // 迭代力导向让相连节点靠近，逐渐收敛到一个球壳
+    for (let step = 0; step < 160; step++) graphPhysics(0.9);
+    $("graphStat").textContent = `${d.counts ? Object.entries(d.counts).map(([k,v])=>k+":"+v).join(" ") : ""} · ${Graph.edges.length} 条边`;
+    $("graphEmpty").style.display = "none";
+    if (!Graph.raf) Graph.raf = requestAnimationFrame(drawGraph);
+  } catch (e) {
+    $("graphEmpty").style.display = "flex";
+    $("graphEmpty").textContent = "加载失败：" + e.message + "（先点「扫描源码树」）";
+    msg("aiMsg", "3D 星图加载失败：" + e.message, "err");
+  }
+}
+
+function graphPhysics(alpha) {
+  const P = Graph.pos, V = Graph.vel, E = Graph.edges, N = P.length;
+  if (!N) return;
+  const idx = Graph.byId;
+  // 斥力（采样以控制复杂度）
+  const sample = N > 260 ? Math.ceil(N / 260) : 1;
+  for (let i = 0; i < N; i += sample) {
+    for (let j = i + sample; j < N; j += sample) {
+      let dx = P[i].x - P[j].x, dy = P[i].y - P[j].y, dz = P[i].z - P[j].z;
+      let d2 = dx*dx + dy*dy + dz*dz + 40;
+      const d = Math.sqrt(d2), rep = 2600 / d2;
+      const fx = dx / d * rep, fy = dy / d * rep, fz = dz / d * rep;
+      V[i].x += fx; V[i].y += fy; V[i].z += fz;
+      V[j].x -= fx; V[j].y -= fy; V[j].z -= fz;
+    }
+  }
+  // 弹簧：依赖边更强、更短；归属边更弱
+  for (const e of E) {
+    const a = idx.get(e.s), b = idx.get(e.t);
+    if (a == null || b == null) continue;
+    let dx = P[b].x - P[a].x, dy = P[b].y - P[a].y, dz = P[b].z - P[a].z;
+    const d = Math.sqrt(dx*dx + dy*dy + dz*dz) || 1;
+    const want = e.k === "import" ? 78 : 42;
+    const f = (d - want) * (e.k === "import" ? 0.012 : 0.02) * alpha;
+    const fx = dx / d * f, fy = dy / d * f, fz = dz / d * f;
+    V[a].x += fx; V[a].y += fy; V[a].z += fz;
+    V[b].x -= fx; V[b].y -= fy; V[b].z -= fz;
+  }
+  // 向心约束（维持球壳）+ 阻尼
+  const target = 175;
+  for (let i = 0; i < N; i++) {
+    const p = P[i], d = Math.sqrt(p.x*p.x + p.y*p.y + p.z*p.z) || 1;
+    const pull = (target - d) * 0.008;
+    V[i].x += p.x / d * pull; V[i].y += p.y / d * pull; V[i].z += p.z / d * pull;
+    V[i].x *= 0.82; V[i].y *= 0.82; V[i].z *= 0.82;
+    p.x += V[i].x * alpha; p.y += V[i].y * alpha; p.z += V[i].z * alpha;
+  }
+}
+
+function project(p) {
+  const cx = Math.cos(Graph.rotX), sx = Math.sin(Graph.rotX);
+  const cy = Math.cos(Graph.rotY), sy = Math.sin(Graph.rotY);
+  const y1 = p.y * cx - p.z * sx, z1 = p.y * sx + p.z * cx;
+  const x2 = p.x * cy + z1 * sy, z2 = -p.x * sy + z1 * cy;
+  const scale = Graph.focal / (Graph.focal + z2 + 340);
+  const W = Graph._cssW || 800, H = Graph._cssH || 480;
+  return {x: W/2 + x2 * scale * Graph.zoom, y: H/2 + y1 * scale * Graph.zoom, z: z2, s: scale};
+}
+
+function drawGraph() {
+  Graph.raf = requestAnimationFrame(drawGraph);
+  if (!Graph.ready) return;
+  graphPhysics(0.16); // 持续缓慢收敛
+  const c = $("graphCanvas"), ctx = c.getContext("2d");
+  const ratio = Graph._ratio || 1, W = Graph._cssW || 800, H = Graph._cssH || 480;
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  const proj = Graph.pos.map(project);
+  // 边（先画，按深度排序）
+  const edgesSorted = Graph.edges.map((e, i) => {
+    const a = Graph.byId.get(e.s), b = Graph.byId.get(e.t);
+    return {e, a, b, z: (a != null && b != null) ? (proj[a].z + proj[b].z) / 2 : 1e9};
+  }).filter(x => x.a != null && x.b != null).sort((p, q) => q.z - p.z);
+  for (const {e, a, b} of edgesSorted) {
+    const pa = proj[a], pb = proj[b];
+    const onPath = Graph.pathEdges.has(e.s + "->" + e.t) || Graph.pathEdges.has(e.t + "->" + e.s);
+    const hi = Graph.highlighted.has(a) && Graph.highlighted.has(b);
+    ctx.beginPath();
+    ctx.moveTo(pa.x, pa.y); ctx.lineTo(pb.x, pb.y);
+    if (onPath) { ctx.strokeStyle = "rgba(248,113,113,.95)"; ctx.lineWidth = 2.4; }
+    else if (hi) { ctx.strokeStyle = "rgba(96,165,250,.75)"; ctx.lineWidth = 1.7; }
+    else if (e.k === "import") { ctx.strokeStyle = "rgba(248,113,113,.22)"; ctx.lineWidth = 1; }
+    else { ctx.strokeStyle = "rgba(100,116,139,.16)"; ctx.lineWidth = .7; }
+    ctx.stroke();
+  }
+  // 节点（按深度从远到近）
+  const order = Graph.nodes.map((_, i) => i).sort((a, b) => proj[b].z - proj[a].z);
+  for (const i of order) {
+    const n = Graph.nodes[i], p = proj[i];
+    const base = Graph.typeColor[n.type] || "#94a3b8";
+    const size = (Graph.typeSize[n.type] || 4) * p.s * (0.85 + Graph.zoom * 0.15);
+    const isHi = Graph.highlighted.has(i), isSel = i === Graph.selected, isHov = i === Graph.hover;
+    if (isHi || isSel) {
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, size + (isSel ? 9 : 6), 0, Math.PI*2);
+      ctx.fillStyle = isSel ? "rgba(250,204,21,.22)" : "rgba(96,165,250,.18)";
+      ctx.fill();
+    }
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, Math.max(1.5, size), 0, Math.PI*2);
+    ctx.fillStyle = base;
+    ctx.globalAlpha = Math.min(1, Math.max(.4, p.s * 1.15));
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    if (n.error) {
+      ctx.strokeStyle = "#ef4444"; ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.arc(p.x, p.y, size + 3, 0, Math.PI*2); ctx.stroke();
+    }
+    // 标签：模块全标；符号仅在 hover/高亮/选中时标
+    const showLabel = n.type === "module" || isHi || isHov || isSel;
+    if (showLabel && p.s > .42) {
+      ctx.font = (n.type === "module" ? "600 11px " : "10px ") + "system-ui, Microsoft YaHei, sans-serif";
+      ctx.fillStyle = isHi || isSel ? "#fde68a" : "#cbd5e1";
+      ctx.fillText(n.label, p.x + size + 4, p.y + 3);
+    }
+  }
+}
+
+function graphPick(mx, my) {
+  let best = -1, bestD = 15;
+  for (let i = 0; i < Graph.nodes.length; i++) {
+    const p = project(Graph.pos[i]);
+    const d = Math.hypot(p.x - mx, p.y - my);
+    const r = Math.max(6, (Graph.typeSize[Graph.nodes[i].type] || 4) * p.s + 4);
+    if (d < Math.max(bestD, r) && d < r) { best = i; bestD = d; }
+  }
+  return best;
+}
+
+function graphShowInfo(i) {
+  if (i < 0) {
+    $("graphInfo").innerHTML = "拖拽旋转 · 滚轮缩放 · 点节点看详情";
+    return;
+  }
+  const n = Graph.nodes[i];
+  const deg = (Graph.adj.get(n.id) || []).length;
+  $("graphInfo").innerHTML = `<b style="color:#${Graph.typeColor[n.type].slice(1)}">${esc(n.label)}</b> <span style="color:#94a3b8">${esc(n.type)}</span><br>` +
+    `<span style="color:#94a3b8;font-size:11px">${esc(n.full || "")}${n.line ? " : L" + n.line : ""} · ${deg} 条关联</span><br>` +
+    (n.sig ? `<code style="color:#a5b4fc;font-size:11px">${esc(n.sig)}</code><br>` : "") +
+    (n.doc ? `<span style="color:#cbd5e1;font-size:11px">${esc(n.doc)}</span>` : "");
+}
+
+/* 搜索并高亮：命中节点 + 其 1 跳邻居，并把命中节点间的最短依赖路径标红 */
+function graphHighlight(query) {
+  Graph.highlighted = new Set(); Graph.pathEdges = new Set();
+  const q = (query || "").trim().toLowerCase();
+  if (!q) { drawGraph(); $("graphStat").textContent = "清除高亮"; return; }
+  const hits = Graph.nodes.map((n, i) => ({n, i})).filter(({n}) =>
+    (n.label && n.label.toLowerCase().includes(q)) ||
+    (n.full && n.full.toLowerCase().includes(q)) ||
+    (n.sig && n.sig.toLowerCase().includes(q)));
+  for (const {i} of hits) Graph.highlighted.add(i);
+  // 1 跳邻居
+  for (const {n} of hits) {
+    for (const link of (Graph.adj.get(n.id) || [])) {
+      const j = Graph.byId.get(link.to);
+      if (j != null) Graph.highlighted.add(j);
+    }
+  }
+  drawGraph();
+  $("graphStat").textContent = `命中 ${hits.length} 个节点 · 高亮 ${Graph.highlighted.size} 个`;
+  if (hits.length) {
+    graphShowInfo(hits[0].i);
+    Graph.selected = hits[0].i;
+  }
+}
+
+/* 从选中节点出发，BFS 找一条到另一模块的代码依赖路径并标红 */
+function graphFocusPath() {
+  if (Graph.selected < 0) { msg("aiMsg", "请先点一个节点或搜索命中后再高亮路径", "err"); return; }
+  const start = Graph.nodes[Graph.selected].id;
+  // 目标：选一个不在同模块、可达且依赖边最多的模块
+  const startMod = Graph.nodes[Graph.selected].module || Graph.nodes[Graph.selected].id;
+  let targets = [...Graph.byId.keys()].filter(id => {
+    const n = Graph.nodes[Graph.byId.get(id)];
+    return n.type === "module" && id !== start && id !== startMod;
+  });
+  // BFS 找最远可达模块（展示更长的路径）
+  const dist = new Map([[start, 0]]), prev = new Map();
+  const queue = [start];
+  while (queue.length) {
+    const cur = queue.shift();
+    for (const link of (Graph.adj.get(cur) || [])) {
+      if (dist.has(link.to)) continue;
+      dist.set(link.to, dist.get(cur) + 1);
+      prev.set(link.to, cur);
+      queue.push(link.to);
+    }
+  }
+  const reachable = targets.filter(id => dist.has(id)).sort((a, b) => dist.get(b) - dist.get(a));
+  if (!reachable.length) { msg("aiMsg", "该节点没有可达的其它模块依赖路径", "err"); return; }
+  const target = reachable[0];
+  // 回溯路径
+  let cur = target;
+  const pathIds = [cur];
+  while (prev.has(cur)) { cur = prev.get(cur); pathIds.unshift(cur); }
+  Graph.pathEdges = new Set(); Graph.highlighted = new Set();
+  for (const id of pathIds) {
+    const i = Graph.byId.get(id);
+    if (i != null) Graph.highlighted.add(i);
+  }
+  for (let i = 0; i + 1 < pathIds.length; i++) {
+    Graph.pathEdges.add(pathIds[i] + "->" + pathIds[i+1]);
+    Graph.pathEdges.add(pathIds[i+1] + "->" + pathIds[i]);
+  }
+  const labels = pathIds.map(id => Graph.nodes[Graph.byId.get(id)].label).join(" → ");
+  $("graphInfo").innerHTML = `<b style="color:#f87171">代码路径（${pathIds.length - 1} 跳）</b><br>` +
+    `<span style="font-size:11px;color:#e2e8f0">${esc(labels)}</span>`;
+  msg("aiMsg", "已高亮路径：" + labels, "ok");
+  drawGraph();
+}
+
+$("graphBtn").onclick = loadGraph;
+$("graphSearch").addEventListener("input", e => graphHighlight(e.target.value));
+$("graphFocus").onclick = graphFocusPath;
+$("graphClear").onclick = () => { Graph.highlighted = new Set(); Graph.pathEdges = new Set(); Graph.selected = -1; $("graphSearch").value = ""; graphShowInfo(-1); $("graphStat").textContent = "清除高亮"; drawGraph(); };
+$("graphReset").onclick = () => { Graph.rotX = -0.32; Graph.rotY = 0.4; Graph.zoom = 1; drawGraph(); };
+
+(function bindGraphCanvas() {
+  const c = $("graphCanvas");
+  c.addEventListener("mousedown", e => { Graph.dragging = true; Graph.lastX = e.clientX; Graph.lastY = e.clientY; });
+  window.addEventListener("mouseup", e => {
+    if (!Graph.dragging) return;
+    Graph.dragging = false;
+    if (Math.abs(e.clientX - Graph.lastX) + Math.abs(e.clientY - Graph.lastY) < 4) {
+      const r = c.getBoundingClientRect();
+      const i = graphPick(e.clientX - r.left, e.clientY - r.top);
+      if (i >= 0) { Graph.selected = i; graphShowInfo(i); }
+    }
+  });
+  c.addEventListener("mousemove", e => {
+    const r = c.getBoundingClientRect();
+    if (Graph.dragging) {
+      Graph.rotY += (e.clientX - Graph.lastX) * 0.008;
+      Graph.rotX += (e.clientY - Graph.lastY) * 0.008;
+      Graph.lastX = e.clientX; Graph.lastY = e.clientY;
+    } else {
+      const i = graphPick(e.clientX - r.left, e.clientY - r.top);
+      if (i !== Graph.hover) {
+        Graph.hover = i;
+        const tip = $("graphTip");
+        if (i >= 0) {
+          const n = Graph.nodes[i];
+          tip.style.display = "block";
+          tip.style.left = (e.clientX - r.left + 14) + "px";
+          tip.style.top = (e.clientY - r.top + 14) + "px";
+          tip.innerHTML = `<b>${esc(n.label)}</b> · ${esc(n.type)}<br><span style="color:#94a3b8">${esc(n.full || "")}${n.line ? " : L" + n.line : ""}</span>`;
+        } else { tip.style.display = "none"; }
+      }
+    }
+  });
+  c.addEventListener("mouseleave", () => { $("graphTip").style.display = "none"; Graph.hover = -1; });
+  c.addEventListener("wheel", e => {
+    e.preventDefault();
+    Graph.zoom = Math.max(.45, Math.min(2.6, Graph.zoom * (e.deltaY > 0 ? .91 : 1.1)));
+  }, {passive: false});
+  window.addEventListener("resize", () => { if ($("graphWrap").style.display !== "none") graphResize(); });
+})();
 
 init().catch(e => msg("ver", e.message, "err"));
 // 第5节状态异步加载，不阻塞主界面

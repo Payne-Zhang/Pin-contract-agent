@@ -434,6 +434,109 @@ def ai_wiki() -> dict[str, Any]:
     }
 
 
+def wiki_graph() -> dict[str, Any]:
+    """把 code_tree.json 转成 3D 星图数据：节点(模块/类/函数/方法) + 依赖边。
+
+    纯数据转换，不调模型、不写真值。图数据只用于前端可视化和代码路径搜索。
+    """
+    ensure_wiki()
+    jpath = WIKI_DIR / "code_tree.json"
+    if not jpath.is_file():
+        raise RuntimeError(f"wiki 数据不存在：{jpath}")
+    data = json.loads(jpath.read_text(encoding="utf-8"))
+
+    nodes: list[dict[str, Any]] = []
+    edges: list[dict[str, Any]] = []
+    mod_index: dict[str, str] = {}      # 文件路径 -> 节点 id
+    dotted_to_path: dict[str, str] = {}  # pincontract.advice -> pincontract/advice.py
+    seen_edges: set[tuple[str, str, str]] = set()
+
+    def add_edge(s: str, t: str, kind: str) -> None:
+        if s == t:
+            return
+        key = (s, t, kind)
+        if key in seen_edges:
+            return
+        seen_edges.add(key)
+        edges.append({"s": s, "t": t, "k": kind})
+
+    for tree in data.get("trees", []):
+        for m in tree.get("modules", []):
+            path = m["path"]
+            mid = "m:" + path
+            mod_index[path] = mid
+            dotted_to_path[path[:-3].replace("/", ".")] = path
+            nodes.append({
+                "id": mid, "type": "module", "label": path.rsplit("/", 1)[-1],
+                "full": path, "lines": m.get("lines", 0),
+                "doc": (m.get("module_doc") or "").split("\n")[0][:140],
+                "error": m.get("error", ""),
+                "imports": m.get("imports", []),
+            })
+            for fn in m.get("functions", []):
+                fid = f"f:{path}:{fn.get('name')}:{fn.get('line', 0)}"
+                nodes.append({
+                    "id": fid, "type": "function", "label": fn.get("name", ""),
+                    "full": path + "::" + fn.get("name", ""), "module": mid,
+                    "line": fn.get("line", 0), "sig": fn.get("signature", "")[:160],
+                    "doc": (fn.get("doc") or "").split("\n")[0][:140],
+                })
+                add_edge(mid, fid, "has")
+            for c in m.get("classes", []):
+                cid = f"c:{path}:{c.get('name')}:{c.get('line', 0)}"
+                nodes.append({
+                    "id": cid, "type": "class", "label": c.get("name", ""),
+                    "full": path + "::" + c.get("name", ""), "module": mid,
+                    "line": c.get("line", 0), "doc": (c.get("doc") or "").split("\n")[0][:140],
+                })
+                add_edge(mid, cid, "has")
+                for meth in c.get("methods", []):
+                    pid = f"p:{path}:{c.get('name')}:{meth.get('name')}:{meth.get('line', 0)}"
+                    nodes.append({
+                        "id": pid, "type": "method", "label": meth.get("name", ""),
+                        "full": path + "::" + c.get("name", "") + "." + meth.get("name", ""),
+                        "module": mid, "line": meth.get("line", 0),
+                        "sig": meth.get("signature", "")[:160],
+                        "doc": (meth.get("doc") or "").split("\n")[0][:140],
+                    })
+                    add_edge(cid, pid, "has")
+
+        # 依赖边：优先用 wiki 的 internal_deps，再补充 imports 内部匹配
+        for tree in data.get("trees", []):
+            for src, dests in tree.get("internal_deps", {}).items():
+                s = mod_index.get(src)
+                if not s:
+                    continue
+                for d in dests:
+                    t = mod_index.get(dotted_to_path.get(d, d))
+                    if t:
+                        add_edge(s, t, "import")
+            for m in tree.get("modules", []):
+                s = mod_index.get(m["path"])
+                if not s:
+                    continue
+                for imp in m.get("imports", []):
+                    tpath = None
+                    if imp in dotted_to_path:
+                        tpath = dotted_to_path[imp]
+                    else:
+                        for dotted, p in dotted_to_path.items():
+                            if imp.startswith(dotted + "."):
+                                tpath = p
+                                break
+                    if tpath:
+                        add_edge(s, mod_index[tpath], "import")
+
+    counts: dict[str, int] = {}
+    for n in nodes:
+        counts[n["type"]] = counts.get(n["type"], 0) + 1
+    return {
+        "nodes": nodes, "edges": edges, "counts": counts,
+        "generated_at": data.get("generated_at", ""),
+        "source_label": data.get("source_label", ""),
+    }
+
+
 def ai_review(target: str) -> dict[str, Any]:
     """需求1：AI 根据 .eprj3 检查引脚表。产物只写 reports_web/ai/review/。"""
     if target not in REVIEW_TARGETS:
@@ -594,6 +697,8 @@ class Handler(BaseHTTPRequestHandler):
                     "latest_build": latest_build(),
                     "artifacts": artifacts(),
                 })
+            elif path == "/api/wiki/graph":
+                self._json(wiki_graph())
             elif path == "/api/ports":
                 self._json({"ports": list_ports()})
             elif path == "/api/config":
