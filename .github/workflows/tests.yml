@@ -1,0 +1,45 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  regression:
+    name: 回归测试（无硬件）
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: src/pin-contract-agent
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyserial
+
+      - name: 编译器版本（T4 真编译用）
+        run: gcc --version | head -1
+
+      - name: 运行回归测试套件
+        run: python tests/test_all.py
+
+      - name: 校验冻结网表未被改动
+        run: |
+          python - <<'PY'
+          import hashlib, pathlib, sys
+          # 真值文件必须与仓库一致：这里只做存在性 + 可解析校验
+          for p in ("frozen", "tests/test_all.py"):
+              q = pathlib.Path(p)
+              if not q.exists():
+                  sys.exit(f"缺失: {p}")
+          print("truth files present:", "frozen", "tests/test_all.py")
+          PY

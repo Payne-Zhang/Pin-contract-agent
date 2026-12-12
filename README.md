@@ -2,11 +2,29 @@
 
 `#嘉立创EDA AI生态热身赛`　`AI Agent 赛道`
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](src/pin-contract-agent)
+[![零硬件依赖可复现](https://img.shields.io/badge/reproducible-no%20hardware%20needed-lightgrey.svg)](docs/目标验收表.md)
+
 > **一句话**：让板子自己证明它和设计一致，而不是让 AI 写的文档证明 AI 写的代码。
 
 面向「原理图改了、固件没跟上」这个每个人都在手工跨越的缝：以嘉立创 EDA 专业版
 `.eprj3` 工程导出的网表为起点，冻结引脚契约 → 静态校验 → 固件自检 → 串口真机比对 →
 AI 审查/测试草稿/Jenkins 闭环。全程以**人工签核的冻结网表**为真值，AI 只做编排与草稿。
+
+### 评委 3 分钟核验（零硬件，纯 Python 3.9+）
+
+```bash
+cd src/pin-contract-agent
+python tests/test_all.py                     # 期望：25/25 通过
+python -m pincontract.cli check \
+  --input data/samples/esp8266_defect_netlist.json   # 期望：ERROR 2（TOUT 接 5V、GPIO15 启动脚）
+python -m pincontract.cli check \
+  --input data/samples/esp8266_fixed_netlist.json    # 期望：0 ERROR、知识库 42/42
+```
+
+一差一好、数字可核对——**校验器既能抓错也不误报**，这是本项目全部结论的地基。
+逐项证据（含真机、Jenkins、AI 五项的运行记录）见 [`docs/目标验收表.md`](docs/目标验收表.md)。
 
 ---
 
@@ -145,9 +163,19 @@ AI Agent 赛道须接入模型。本项目支持 9 家 OpenAI 兼容端点，aut
 - Jenkins 实测记录：[`docs/Jenkins本地部署实测记录.md`](docs/Jenkins本地部署实测记录.md)。
 - **目标验收表**：[`docs/目标验收表.md`](docs/目标验收表.md)（立项目标 → 已实现 → 可核验证据逐项对照）。
 - 完整使用手册：[`docs/使用教程.md`](docs/使用教程.md)（网页右上角「使用教程」实时渲染该文档）。
+- **报名与提交材料**：[`submission/报名填写.md`](submission/报名填写.md)（可直接粘贴的表单文案）、
+  [`submission/提交核查清单.md`](submission/提交核查清单.md)（对照官方要求的逐项证据）。
 
 > 复现提示：`tools/easyeda-eprj3-skill` 是第三方工具，未随仓库分发；如需重新生成 `.eprj3`
 > 请从嘉立创官方仓库获取。仓库内已包含导出的网表与样例，直接跑测试不受影响。
+
+## 9. 开源许可与自动化
+
+- **许可证：MIT**（见 [`LICENSE`](LICENSE)），可自由用于商业与非商业场景，仅需保留版权声明。
+- **持续集成**：[`.github/workflows/tests.yml`](.github/workflows/tests.yml) 在每次 push 时
+  以 Ubuntu + Python 3.11 跑完整回归；串口与模型调用均用注入的假实现替代，**不需要任何硬件**。
+- **密钥边界**：真实 API Key 不入库；[`config/model_api.example.json`](src/pin-contract-agent/config/model_api.example.json)
+  的 `api_key` 全为空串，可用 `env:变量名` 从环境变量读取。
 
 ---
 
