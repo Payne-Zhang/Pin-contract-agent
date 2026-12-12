@@ -93,8 +93,18 @@ def capture_serial(
             if cm is not None:
                 cm.__exit__(None, None, None)
     except Exception as exc:  # noqa: BLE001 - 串口错误转成结构化结果
+        # 把 pyserial 的英文异常翻成能照着做的中文提示，原始错误保留在末尾便于排查
+        hint = ""
+        detail = f"{type(exc).__name__}: {exc}"
+        if type(exc).__name__ == "SerialException":
+            if "PermissionError" in detail or "拒绝访问" in detail or "Access is denied" in detail:
+                hint = ("端口打不开：可能被别的程序占用（串口助手 / Arduino IDE）、端口号已变，"
+                        "或缺少 CH340 / CP210x 驱动")
+            elif "could not open port" in detail:
+                hint = "端口打不开：端口名不对，或板子没插上"
+        msg = f"串口采集失败（{port}）：{hint}；原始错误 {detail}" if hint else f"串口采集失败（{port}）：{detail}"
         return {
-            "error": f"串口采集失败: {type(exc).__name__}: {exc}",
+            "error": msg,
             "raw_lines": raw_lines,
             "json_lines": [],
             "log_text": "",

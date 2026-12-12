@@ -12,10 +12,10 @@
       "name": "siliconflow",
       "base_url": "https://api.siliconflow.cn/v1",
       "api_key": "",
-      "model": "Qwen/Qwen3-8B",
+      "model": "deepseek-ai/DeepSeek-V3",
       "enabled": true,
       "priority": 1,
-      "note": "硅基流动，国内直连，部分模型永久免费"
+      "note": "硅基流动，国内直连，部分模型永久免费；实测用此模型"
     },
     {
       "name": "zhipu",

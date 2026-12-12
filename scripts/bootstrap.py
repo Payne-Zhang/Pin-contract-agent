@@ -49,6 +49,7 @@ JDK_ZIP = "OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip"
 PLUGINS = ["workflow-aggregator", "git", "junit", "timestamper"]
 
 STEP = 0
+TOTAL_STEPS = 8   # 与 main() 里 ensure_* 的调用数一致，改一处要同步
 
 
 def say(msg: str) -> None:
@@ -58,7 +59,7 @@ def say(msg: str) -> None:
 def header(title: str) -> None:
     global STEP
     STEP += 1
-    say(f"\n[{STEP}/6] {title}")
+    say(f"\n[{STEP}/{TOTAL_STEPS}] {title}")
 
 
 def run(cmd: list[str], *, capture: bool = False, check: bool = False,
@@ -376,9 +377,25 @@ def ensure_plugins() -> None:
         raise RuntimeError(f"插件安装后仍不完整：{d}")
 
 
+def current_branch() -> str:
+    """仓库当前分支名。Jenkins 的 BranchSpec 必须与之一致，否则 fetch 必然 128。"""
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=str(PROJECT), capture_output=True, text=True, timeout=10,
+        )
+        name = (out.stdout or "").strip()
+        if out.returncode == 0 and name and name != "HEAD":
+            return name
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "main"
+
+
 def render_job_config() -> str:
     # 与现有 config.xml 等价，仓库路径替换为当前项目绝对路径（正斜杠）
     repo = str(PROJECT).replace("\\", "/")
+    branch = current_branch()
     return f'''<?xml version='1.1' encoding='UTF-8'?>
 <flow-definition plugin="workflow-job">
   <description>IO测试 Agent - 本机链路验证流水线（脚本来自 git 仓库）</description>
@@ -427,7 +444,7 @@ def render_job_config() -> str:
       <userRemoteConfigs>
         <hudson.plugins.git.UserRemoteConfig><url>{repo}</url></hudson.plugins.git.UserRemoteConfig>
       </userRemoteConfigs>
-      <branches><hudson.plugins.git.BranchSpec><name>*/master</name></hudson.plugins.git.BranchSpec></branches>
+      <branches><hudson.plugins.git.BranchSpec><name>*/{branch}</name></hudson.plugins.git.BranchSpec></branches>
       <doGenerateSubmoduleConfigurations>false</doGenerateSubmoduleConfigurations>
       <submoduleCfg class="list"/><extensions/>
     </scm>
@@ -451,20 +468,27 @@ def ensure_job() -> None:
         # 幂等：仅当仓库路径与当前项目不一致时，原样替换 URL，
         # 不重建 config.xml —— 保留用户改过的签核人/参数与构建历史。
         original = cfg.read_text(encoding="utf-8", errors="replace")
-        if f"<url>{repo}</url>" in original:
-            say("  → 已存在且仓库路径一致，保持不变")
+        branch = current_branch()
+        stale_branch = re.search(r"<name>\*/([^<]+)</name>", original)
+        need_branch = bool(stale_branch) and stale_branch.group(1) != branch
+        if f"<url>{repo}</url>" in original and not need_branch:
+            say("  → 已存在且仓库路径/分支一致，保持不变")
             return
-        urls = re.findall(r"(<url>)(.*?)(</url>)", original)
-        if urls:
+        patched = original
+        if f"<url>{repo}</url>" not in patched:
             patched = re.sub(r"(<url>).*?(</url>)",
-                             lambda m: m.group(1) + repo + m.group(2), original, count=1)
-            cfg.write_text(patched, encoding="utf-8")
-            say(f"  → 已校正仓库路径为 {repo}（保留其余配置）")
-            try:
-                cli("reload-configuration", timeout=60)
-            except Exception:
-                pass
-            return
+                             lambda m: m.group(1) + repo + m.group(2), patched, count=1)
+        if need_branch:
+            patched = re.sub(r"<name>\*/[^<]+</name>",
+                             f"<name>*/{branch}</name>", patched, count=1)
+            say(f"  → 分支规格 {stale_branch.group(1)} 已失效，改为 {branch}")
+        cfg.write_text(patched, encoding="utf-8")
+        say(f"  → 已校正配置（保留其余设置）")
+        try:
+            cli("reload-configuration", timeout=60)
+        except Exception:
+            pass
+        return
     # 全新安装：写入标准配置
     cfg.parent.mkdir(parents=True, exist_ok=True)
     cfg.write_text(render_job_config(), encoding="utf-8")

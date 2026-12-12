@@ -55,6 +55,7 @@ DEFAULT_LIB = "data/device_library.json"
 DEFAULT_AF = "data/mcu_af_table.json"
 DEFAULT_FROZEN = "build/frozen_netlist.json"
 DEFAULT_BUILD = "build"
+DEFAULT_FIRMWARE_OUT = "firmware/generated"
 
 
 # ---------------------------------------------------------------- 辅助
@@ -130,6 +131,21 @@ def cmd_freeze(args) -> int:
         nl.signed_by = args.sign
         print(f"已签核：{args.sign}")
     else:
+        # 覆盖保护：已签核的真值不能被静默抹掉签核，否则「人签核」这道关形同虚设
+        out_path = Path(args.out)
+        if out_path.is_file() and not args.force:
+            try:
+                prev = json.loads(out_path.read_text(encoding="utf-8"))
+                prev_sign = str((prev or {}).get("signed_by") or "")
+            except Exception:  # noqa: BLE001
+                prev_sign = ""
+            if prev_sign:
+                sys.stdout.flush()
+                print()
+                print(f"[拒绝] {out_path} 已是一份人工签核过的冻结网表（签核人：{prev_sign}）。", file=sys.stderr)
+                print("  本次未给 --sign，继续会把它覆盖成「未签核」，真值随即失去效力。", file=sys.stderr)
+                print("  改版请显式 --sign 你本人重新签核；确要覆盖可加 --force。", file=sys.stderr)
+                return 2
         print("⚠ 未指定 --sign，签核人为空。未签核的网表不具备真值效力。")
 
     out = nl.save(Path(args.out))
@@ -285,11 +301,33 @@ def cmd_contract(args) -> int:
 
 
 def cmd_firmware(args) -> int:
-    cpath = Path(args.build) / "pin_contract.json"
-    if not cpath.is_file():
-        print(f"[错误] 契约不存在: {cpath}\n请先运行: pca contract", file=sys.stderr)
-        return 2
-    contract = json.loads(cpath.read_text(encoding="utf-8"))
+    """生成自检固件与期望表。
+
+    给了 --frozen 就按该冻结网表现场推导契约，不再依赖上一次 `pca contract`
+    留在 build/ 里的 pin_contract.json——否则先跑缺陷版、再生成固件，会拿旧契约
+    静默产出错误的期望表（比对随即出现莫名其妙的 EXTRA / MISSING）。
+    """
+    frozen = getattr(args, "frozen", None)
+    if frozen:
+        nl = _load_frozen(args)
+        if not nl.is_signed:
+            print(
+                "[警告] 该冻结网表未签核，生成的期望表不具备真值效力（仅可用于自测）。",
+                file=sys.stderr,
+            )
+        contract = build_contract(nl, _kb(args))
+        print(f"按冻结网表生成契约：{len(contract['pins'])} 条，源哈希 {nl.sha256[:16]}…")
+    else:
+        cpath = Path(args.build) / "pin_contract.json"
+        if not cpath.is_file():
+            print(f"[错误] 契约不存在: {cpath}\n请先运行: pca contract", file=sys.stderr)
+            return 2
+        contract = json.loads(cpath.read_text(encoding="utf-8"))
+        print(
+            f"读取已有契约：{len(contract.get('pins', []))} 条，"
+            f"源哈希 {str(contract.get('source_sha256', ''))[:16]}…、"
+            f"签核 {contract.get('signed_by') or '未签核'}"
+        )
     paths = save_firmware(contract, Path(args.out))
     print("自检固件已生成（表驱动）：")
     for k, p in paths.items():
@@ -308,6 +346,26 @@ def cmd_compare(args) -> int:
         print(f"[错误] 期望表不存在: {epath}\n请先运行: pca firmware", file=sys.stderr)
         return 2
     expected = load_expected(epath)
+
+    # 比对基线必须能追溯来源：否则跑过缺陷版 all 之后再比对，会拿错误的期望表出 PASS/EXTRA
+    src_sha = expected.get("source_sha256") or ""
+    signer = expected.get("signed_by") or "未签核"
+    print(
+        f"期望表：{epath}（源哈希 {str(src_sha)[:16] or '未知'}…，签核 {signer}"
+        f"，{len(expected.get('cases', []))} 项）"
+    )
+    frozen_path = Path(getattr(args, "frozen", DEFAULT_FROZEN))
+    if src_sha and frozen_path.is_file():
+        try:
+            cur_sha = json.loads(frozen_path.read_text(encoding="utf-8")).get("sha256") or ""
+        except (OSError, ValueError):
+            cur_sha = ""
+        if cur_sha and cur_sha != src_sha:
+            print(
+                f"[警告] 期望表不是由当前冻结网表生成的（当前 {cur_sha[:16]}…）。\n"
+                f"  基线已过期，PASS/EXTRA 会失真；请先按当前契约重跑 pca firmware 再比对。",
+                file=sys.stderr,
+            )
 
     logp = Path(args.log)
     if not logp.is_file():
@@ -491,10 +549,20 @@ def cmd_all(args) -> int:
     rc = cmd_freeze(args)
     if rc != 0 and not args.force:
         return rc
+    # freeze 刚写的是 args.out；后面 check/contract/firmware 读的是 args.frozen，
+    # 两者默认同值但 --out 可被改写，不指过去就会校验到上一次的旧网表。
+    args.frozen = args.out
     rc = cmd_check(args)
     check_rc = rc
     cmd_contract(args)
-    cmd_firmware(args)
+    # freeze 的 --out 是「文件」，firmware 的 --out 是「目录」，同名不同义。
+    # 不做切换就会拿 build/frozen_netlist.json 当目录去 mkdir，Windows 直接 WinError 183。
+    frozen_out = args.out
+    args.out = DEFAULT_FIRMWARE_OUT
+    try:
+        cmd_firmware(args)
+    finally:
+        args.out = frozen_out
     return 1 if check_rc else 0
 
 
@@ -524,7 +592,7 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--out", default=DEFAULT_FROZEN)
     f.add_argument("--parts", help="ref->型号 映射 JSON")
     f.add_argument("--sign", help="签核人姓名")
-    f.add_argument("--force", action="store_true", help="自检不通过也冻结")
+    f.add_argument("--force", action="store_true", help="自检不通过也冻结，或覆盖已签核的冻结网表")
     f.set_defaults(func=cmd_freeze)
 
     c = sp.add_parser("check", help="静态校验")
@@ -541,12 +609,24 @@ def build_parser() -> argparse.ArgumentParser:
     k.set_defaults(func=cmd_contract)
 
     w = sp.add_parser("firmware", help="生成自检固件与期望表")
-    common(w)
-    w.add_argument("--out", default="firmware/generated")
+    w.add_argument("--lib", default=DEFAULT_LIB, help="器件知识库 JSON")
+    w.add_argument("--af", default=DEFAULT_AF, help="MCU 复用功能表 JSON")
+    w.add_argument("--build", default=DEFAULT_BUILD, help="输出目录")
+    w.add_argument(
+        "--frozen",
+        default=None,
+        help="可选：直接从该冻结网表生成（省去先跑 pca contract）；缺省则读 build/pin_contract.json",
+    )
+    w.add_argument("--out", default=DEFAULT_FIRMWARE_OUT)
     w.set_defaults(func=cmd_firmware)
 
     m = sp.add_parser("compare", help="比对实测与期望")
     m.add_argument("--expected", default="firmware/generated/expected.json")
+    m.add_argument(
+        "--frozen",
+        default=DEFAULT_FROZEN,
+        help="用于核对期望表是否过期的冻结网表（只做一致性提示，不参与比对）",
+    )
     m.add_argument("--log", required=True, help="串口日志")
     m.add_argument("--out", default="reports")
     m.add_argument("--board", help="板子标识")

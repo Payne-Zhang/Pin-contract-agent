@@ -16,12 +16,16 @@ AI 审查/测试草稿/Jenkins 闭环。全程以**人工签核的冻结网表**
 
 ```bash
 cd src/pin-contract-agent
-python tests/test_all.py                     # 期望：25/25 通过
-python -m pincontract.cli check \
-  --input data/samples/esp8266_defect_netlist.json   # 期望：ERROR 2（TOUT 接 5V、GPIO15 启动脚）
-python -m pincontract.cli check \
-  --input data/samples/esp8266_fixed_netlist.json    # 期望：0 ERROR、知识库 42/42
+python tests/test_all.py                                   # 期望：25/25 通过
+
+# 缺陷版：期望 ERROR 2（R1.abs_max TOUT 接 5V、R2.debug_pin GPIO15 启动脚被占），退出码 1
+python -m pincontract.cli all --input data/samples/esp8266_defect_netlist.json --sign judge
+
+# 修复版：期望 0 ERROR、知识库 42/42，退出码 0
+python -m pincontract.cli all --input data/samples/esp8266_fixed_netlist.json --sign judge
 ```
+
+（`all` = freeze → check → contract → firmware 一条命令；必须先签核才出契约，这是本项目的真值边界）
 
 一差一好、数字可核对——**校验器既能抓错也不误报**，这是本项目全部结论的地基。
 逐项证据（含真机、Jenkins、AI 五项的运行记录）见 [`docs/目标验收表.md`](docs/目标验收表.md)。
@@ -108,7 +112,7 @@ export PYTHONPATH="$PWD"     # Windows: set PYTHONPATH=%CD%
 |---|---|---|---|
 | 1 | `python tests/test_all.py` | **25/25 通过**（本机无 gcc 时 T4 按设计跳过，其余 24 项实跑） | ✅ |
 | 2 | `python scripts/mock_selftest.py --input build_web/esp8266_fixed/firmware/board_pins.c` | `PASS 3 / FAIL 0`；加 `--inject-fault` 应变 FAIL（证明不是假绿灯） | ✅ |
-| 3 | 网页第 1 节选 `esp8266_fixed` 点「运行」，再第 2 节点「自动采集并比对」 | 修复版 0 ERROR / 知识库 42/42；COM3 自动采集 7 行 → 3 观测 → **PASS 3/0/0/0** | ✅（有板时） |
+| 3 | 网页第 1 节选 `esp8266_fixed` 点「运行」，再第 2 节点「自动采集并比对」 | 修复版 0 ERROR / 知识库 42/42；串口（端口以页面枚举为准，本例 COM3）自动采集 7 行 → 3 观测 → **PASS 3/0/0/0** | ✅（有板时） |
 
 <!-- 案例 2 的 build_web 目录是运行产物，评委可先用案例 1 或网页第 1 节生成；也可直接跑:
      python -m pincontract.cli all --input data/samples/esp8266_fixed_netlist.json --sign judge -->
@@ -139,7 +143,7 @@ export PYTHONPATH="$PWD"     # Windows: set PYTHONPATH=%CD%
 
 ## 7. 模型接入与兼容性验证
 
-AI Agent 赛道须接入模型。本项目支持 9 家 OpenAI 兼容端点，auto 模式遇 429/5xx/网络错误
+AI Agent 赛道须接入模型。本项目支持 7 家 OpenAI 兼容端点，auto 模式遇 429/5xx/网络错误
 自动切换，single 模式不 fallback。已实测两家厂商（同一作品版本、同一组测试样例）：
 
 | 厂商 | 模型名 + 版本 | 测试样例 | 预期 / 实测结果 | 运行命令 | 延迟 |
@@ -162,6 +166,8 @@ AI Agent 赛道须接入模型。本项目支持 9 家 OpenAI 兼容端点，aut
 - 真机实测记录：[`docs/ESP8266_真机实测记录.md`](docs/ESP8266_真机实测记录.md)。
 - Jenkins 实测记录：[`docs/Jenkins本地部署实测记录.md`](docs/Jenkins本地部署实测记录.md)。
 - **目标验收表**：[`docs/目标验收表.md`](docs/目标验收表.md)（立项目标 → 已实现 → 可核验证据逐项对照）。
+- **功能验证报告**：[`docs/功能验证报告.md`](docs/功能验证报告.md)（37 项逐项实测：命令、输出、退出码、耗时；含 6 个修复项与 1 项受限说明）。
+- **逐项试用清单**：[`docs/功能试用清单.md`](docs/功能试用清单.md)（照表勾选即可复跑）。
 - 完整使用手册：[`docs/使用教程.md`](docs/使用教程.md)（网页右上角「使用教程」实时渲染该文档）。
 - **报名与提交材料**：[`submission/报名填写.md`](submission/报名填写.md)（可直接粘贴的表单文案）、
   [`submission/提交核查清单.md`](submission/提交核查清单.md)（对照官方要求的逐项证据）。

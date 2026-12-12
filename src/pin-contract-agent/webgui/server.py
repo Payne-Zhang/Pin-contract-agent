@@ -681,6 +681,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path in ("/", "/index.html"):
                 self._send(200, INDEX.read_bytes(), "text/html; charset=utf-8")
+            elif path == "/favicon.ico":
+                # 没有图标就明确回 204：否则浏览器每次开页都留一条 404，控制台看着像报错
+                self._send(204, b"", "image/x-icon")
             elif path in ("/help", "/tutorial", "/tutorial.html"):
                 self._send(200, TUTORIAL_PAGE.read_bytes(), "text/html; charset=utf-8")
             elif path == "/api/tutorial":
