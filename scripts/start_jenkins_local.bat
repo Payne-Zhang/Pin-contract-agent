@@ -40,6 +40,20 @@ start "Jenkins %PORT%" "%JAVA%" ^
  -Xms512m -Xmx1500m -XX:MaxMetaspaceSize=384m ^
  -jar "%WAR%" --httpPort=%PORT% --httpListenAddress=127.0.0.1
 
+rem If the parent has no console (e.g. launched from a headless shell),
+rem "start" cannot create the new window and fails silently -> the wait
+rem loop below would then pass off someone else's instance as ours.
+rem So verify our own java is really there before waiting.
+echo      verifying the new java process ...
+set "GOTJAVA="
+for /l %%i in (1,1,8) do (
+  if not defined GOTJAVA (
+    tasklist /FI "IMAGENAME eq java.exe" /NH 2>nul | findstr /I "java.exe" >nul && set "GOTJAVA=1"
+    if not defined GOTJAVA ping -n 2 127.0.0.1 >nul 2>&1
+  )
+)
+if not defined GOTJAVA goto nocons
+
 echo      waiting up to 120s for http 200 ...
 powershell -NoProfile -Command "$u='%URL%login'; for($i=0;$i -lt 60;$i++){ try{ $r=Invoke-WebRequest -Uri $u -UseBasicParsing -TimeoutSec 2; if($r.StatusCode -eq 200){ exit 0 } }catch{} Start-Sleep -Seconds 2 }; exit 1"
 if errorlevel 1 goto timeout
@@ -76,5 +90,15 @@ exit /b 1
 echo [ERROR] Jenkins did not answer within 120s.
 echo         Check the "Jenkins %PORT%" window and
 echo         %JHOME_ROOT%\jenkins_bootstrap.log
+pause
+exit /b 1
+
+:nocons
+echo [ERROR] Could not launch the Jenkins window.
+echo         This happens when the script runs without a console
+echo         (e.g. started from a headless shell or a service).
+echo         Fix: open Explorer and double-click this .bat file.
+echo         The java.exe process never appeared, so nothing is
+echo         running on port %PORT% because of this script.
 pause
 exit /b 1
