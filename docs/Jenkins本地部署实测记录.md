@@ -26,6 +26,13 @@
 6. **本地 Git checkout**：GitSCM 默认拒绝本地路径仓库，启动参数加 `-Dhudson.plugins.git.GitSCM.ALLOW_LOCAL_CHECKOUT=true`。
 7. **插件**：war 默认无插件，CLI 安装 `workflow-aggregator git junit timestamper`（含依赖共 68 个 jpi）。
 8. **gcc 替代**：`scripts/mock_selftest.py` 严格照搬 `firmware/mock/hal_mock.c` 的 pin_hash 与判定逻辑，读取生成器产出的 `board_pins.c` 探针表（不是 expected.json），避免自证循环；支持 `--inject-fault`。
+9. **`JENKINS_HOME` 必须导进环境，不能只当变量算**：写 `start_jenkins_local.bat` 时先算出 `JHOME=D:\jenkins\home` 却没 `set "JENKINS_HOME=%JHOME%"`，`start java -jar` 那行根本没带上它，Jenkins 退回默认主目录
+   `%USERPROFILE%\.jenkins` 起了个**全新的空实例** —— 端口照样监听、首页照样 200 照样 Dashboard，但 `jobs: []`、`/job/io-test-agent/` 404、账号也不在，
+   最容易被误判成"数据丢了"。判据就一条：`curl http://127.0.0.1:8080/api/json?tree=jobs%5Bname%5D` 必须能看到 `io-test-agent`；
+   `.sh` 版本靠 `JENKINS_HOME="$HOME_DIR" "$JAVA" ...` 行内前缀天然正确，`.bat` 得显式 `set`。副作用是留下一个空的 `C:\Users\<用户>\.jenkins`。
+10. **启动器不能只靠 shell 会话**：Jenkins 若由某个 shell 后台任务拉起，该任务被结束（含 Windows `0x40010004` = 进程被外部终止）时
+    java 会随进程树一起死。故提供 `scripts/start_jenkins_local.bat`，用 `start` 把 Jenkins 放进**独立控制台窗口**，
+    启动器自身退出后服务仍在（实测启动器 13–19 秒完成并退出，之后 `curl /login` 仍 200）。
 
 ## 三、构建结果
 
@@ -70,9 +77,19 @@ Jenkinsfile 内 `triggers { pollSCM('H/5 * * * *') }` 已写入 Job 配置并生
 
 ## 六、重启方式
 
+Windows 双击（推荐，Jenkins 进独立控制台窗口，关掉启动窗口不影响服务）：
+
+```bat
+scripts\start_jenkins_local.bat
+```
+
+Git Bash：
+
 ```bash
 bash scripts/start_jenkins_local.sh
 ```
+
+两者都幂等：8080 已在监听时只打开页面、不起第二个实例。
 
 浏览器打开 `http://127.0.0.1:8080`，进入 `io-test-agent` → Build with Parameters。
 

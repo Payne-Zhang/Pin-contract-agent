@@ -79,6 +79,10 @@ python -m pincontract.cli all --input data/samples/esp8266_fixed_netlist.json --
 双击项目**上层目录**的 `install_all.bat`，自动装 pyserial、注册 `autoF` 全局命令、
 下载 JDK 21 + Jenkins 2.580.3、创建管理员账号、装插件并建 job。每步幂等，重复运行安全。
 Jenkins 装完即可打开 <http://127.0.0.1:8080/>（默认 `admin` / `pca-jenkins`）。
+
+之后每次要起 Jenkins，双击 `scripts/start_jenkins_local.bat`（Windows；已在运行则只打开页面，
+不会起第二个实例）。它把 Jenkins 放进**独立控制台窗口**，关掉启动窗口不影响服务；Git Bash 下等价命令是
+`bash scripts/start_jenkins_local.sh`。
 体检模式：`install_all.bat --check`（只读，逐项 `[OK]/[MISS]`，共 9 项）。
 
 改安装位置：设环境变量 `PCA_JENKINS_HOME`（默认 `D:/jenkins`）。
