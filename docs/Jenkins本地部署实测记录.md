@@ -37,6 +37,13 @@
     别人已在跑的实例，于是打印"ready"—— 把不属于自己的服务当成自己启动的成功。现在 `start` 之后先循环 8 次
     `tasklist` 确认 `java.exe` 真的出现，没有就走到 `:nocons` 明确报错（并提示改用资源管理器双击），
     不再靠等待循环"猜"成功。冷启动、已运行两条分支均已复测通过。
+12. **`returned status code 5` + stderr 全空 = 这个 java 进程废了，重启 Jenkins，别查仓库**：
+    用 `start` 从后台/无控制台父进程拉起的实例，跑十来分钟后会开始无法创建子进程，所有 git 调用一律
+    `returned status code 5`（`stdout:`/`stderr:` 后面都是空的）。症状分两种：pollSCM 轮询写
+    `ERROR: polling failed ... status code 5`（`#14/#15` 曾正常，之后 09:57、10:02 连续失败），
+    构建则在取 Jenkinsfile 阶段就 FAILURE —— `git init D:\jenkins\home\caches\git-<hash>` 返回 status 5（`#16`）。
+    判据很干脆：**同一条 `git ls-remote` / `git init` 在 shell 里手跑正常，重启后实例里也正常**（`#17` SUCCESS）。
+    所以遇到 status 5 先重启，别去查仓库权限、`.git` 锁、磁盘空间（都排查过，全正常：`caches` 可写、D 盘 104G 可用、无锁文件）。
 
 ## 三、构建结果
 
