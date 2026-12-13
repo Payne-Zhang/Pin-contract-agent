@@ -59,6 +59,10 @@ PASS 3 / FAIL 0 / MISSING 0 / EXTRA 0   结论：PASS
 产物：`D:/jenkins/home/jobs/io-test-agent/workspace/src/pin-contract-agent/reports/` 下有
 `serial.log`、`io_test_report.md`、`junit.xml`、`diff.json`，均已在 Jenkins 归档。
 
+后续构建：#6 / #9 / #11 / #14 均 **SUCCESS**。两笔失败都记在这儿，便于复现时对照：
+`#8` 分支名写死 `*/master`（仓库已改 `main`）、`#13` 把 Job 的 SCM 地址改成 GitHub 远端后
+`Error fetching remote repo 'origin'`（本机 Jenkins 进程没带代理参数，出网必须走代理）—— 所以 Job 保持指向**本地路径**仓库。
+
 ## 四、自动触发
 
 Jenkinsfile 内 `triggers { pollSCM('H/5 * * * *') }` 已写入 Job 配置并生效：
@@ -68,6 +72,25 @@ Jenkinsfile 内 `triggers { pollSCM('H/5 * * * *') }` 已写入 Job 配置并生
 ```
 
 本地仓库 `io-test-agent/` 已初始化 git 并提交基线。修改 `pincontract/`、`webgui/`、`tests/`、`firmware/`、`jenkins/` 或网表/知识库文件后提交，5 分钟内自动触发构建；变更检测按路径决定是否跑真值流水线。
+
+实测两次真实触发（都是 push 之后由定时轮询发现，不是手工点构建）：
+
+| 构建 | 触发时间 | 耗时 | cause |
+|---|---|---|---|
+| #11 | 12-12 23:12:06 | 43s | Started by an SCM change |
+| #14 | 12-13 09:42:08 | 27s | Started by an SCM change |
+
+排查轮询有两个坑，都踩过：
+
+1. **手动 `POST /job/io-test-agent/polling/` 会失败**，日志是 `git.exe ls-remote -h <本地路径> returned status code 5`，
+   stdout/stderr 全空；同一命令在 shell 里手跑正常，同一时刻的**定时**轮询也正常（#11/#14 就是它触发的）。
+   所以看到这段 status 5 别急着怀疑仓库或 git —— 用定时轮询的结果判断可达性。
+2. **轮询日志不在网页上**（`/polling/` 只接受 POST）。直接读文件：
+   `D:/jenkins/home/jobs/io-test-agent/scm-polling.log`，每次轮询覆盖写，含 `Last Built Revision` 与 ls-remote 结果。
+
+> Job 的 SCM 地址保持 `C:/Users/.../io-test-agent`（本地路径）。改成 `https://github.com/...` 会让构建在
+> `Error fetching remote repo 'origin'` 挂掉（#13 实测），因为 Jenkins 进程没带 `-Dhttps.proxyHost`。
+> 要改成远端，得同时把代理参数加进启动命令。
 
 ## 五、真值边界（未改变）
 
