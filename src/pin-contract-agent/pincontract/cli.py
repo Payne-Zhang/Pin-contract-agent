@@ -690,6 +690,14 @@ def main(argv: list[str] | None = None) -> int:
     except ExtractError as e:
         print(f"[错误] {e}", file=sys.stderr)
         return 2
+    except json.JSONDecodeError as e:
+        # 输入文件内容不是合法 JSON（如 --parts / 配置 / 日志）：按使用错误退出，避免裸 traceback
+        print(f"[错误] JSON 解析失败：{e}", file=sys.stderr)
+        return 2
+    except OSError as e:
+        # 文件读写失败（不存在 / 无权限 / 把目录当文件）：同样按使用错误处理
+        print(f"[错误] 读写失败：{e}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 `#嘉立创EDA AI生态热身赛`　`AI Agent 赛道`
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![tests](https://github.com/Payne-Zhang/Pin-contract-agent/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/Payne-Zhang/Pin-contract-agent/actions/workflows/tests.yml)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](src/pin-contract-agent)
 [![零硬件依赖可复现](https://img.shields.io/badge/reproducible-no%20hardware%20needed-lightgrey.svg)](docs/目标验收表.md)
 
