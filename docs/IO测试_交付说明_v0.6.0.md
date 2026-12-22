@@ -67,10 +67,10 @@ v0.6.0 新增的三项 AI 工作流（引脚审查 / 测试代码 / Jenkinsfile�
 cd pin-contract-agent
 export PYTHONPATH="$PWD"
 
-python -m pincontract.cli wiki                    # 先建 AI 上下文
-python -m pincontract.cli review --input <.eprj3或netlist.json>   # 需配置模型 API 才有真实审查
-python -m pincontract.cli gentest
-python -m pincontract.cli jenkins-gen
+python -m pincontract wiki                    # 先建 AI 上下文
+python -m pincontract review --input <.eprj3或netlist.json>   # 需配置模型 API 才有真实审查
+python -m pincontract gentest
+python -m pincontract jenkins-gen
 ```
 
 模型 API 配置见 `docs/WebGUI与模型API配置说明.md`；**未配置 key 时这些命令会明确报「所有端点不可用」，不会静默产出空草稿。**

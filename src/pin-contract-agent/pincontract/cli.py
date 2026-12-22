@@ -6,6 +6,7 @@
   pca check     静态校验                -> issues.json / issues.md
   pca contract  生成引脚契约            -> pin_contract.{json,md,csv}
   pca firmware  生成自检固件 + 期望表   -> pin_tests.h / expected.json
+  pca capture   采集串口实测（自动选端口，可 --compare 直接比对）
   pca compare   比对实测 vs 期望        -> report.md / junit.xml
   pca all       一把跑完前四步
 
@@ -50,6 +51,7 @@ from .firmware import save_firmware
 from .knowledge import KnowledgeBase
 from .model import ERROR, INFO, FrozenNetlist, Issue, count_by_severity, sort_issues
 from .rules import coverage, run_all
+from .serial_capture import capture_serial, save_log
 
 DEFAULT_LIB = "data/device_library.json"
 DEFAULT_AF = "data/mcu_af_table.json"
@@ -409,6 +411,82 @@ def cmd_compare(args) -> int:
     return 0 if s["bad"] == 0 else 1
 
 
+# ---------------------------------------------------------------- capture
+
+
+def _pick_serial_port():
+    """自动挑出唯一的 USB 串口。返回 (端口, 说明)；无法确定时端口为 None。
+
+    主板自带的 COM1 等（vid 为空）不参与自动选择；桌面环境常插着调试器/多个
+    串口，此时宁可报清楚候选也不替用户猜。
+    """
+    try:
+        from serial.tools import list_ports
+    except ImportError:
+        return None, "未安装 pyserial。安装：python -m pip install pyserial"
+    try:
+        ports = list(list_ports.comports())
+    except Exception as exc:  # noqa: BLE001 - 枚举失败按可操作提示返回
+        return None, f"枚举串口失败：{type(exc).__name__}: {exc}"
+    usb = [p for p in ports if getattr(p, "vid", None) is not None]
+    if len(usb) == 1:
+        p = usb[0]
+        return p.device, f"{p.device}（{p.description}）"
+    listing = "、".join(f"{p.device}（{p.description}）" for p in ports) or "无"
+    if not usb:
+        return None, f"未发现 USB 串口；当前系统串口：{listing}。请插好板子后用 --port 指定"
+    candidates = "、".join(p.device for p in usb)
+    return None, f"发现 {len(usb)} 个 USB 串口（{candidates}），请用 --port 指定其中一个"
+
+
+def cmd_capture(args) -> int:
+    """从串口读实测观测；可选择直接与期望表比对。"""
+    port = args.port
+    if port:
+        print(f"使用指定串口：{port}")
+    else:
+        port, detail = _pick_serial_port()
+        if not port:
+            print(f"[错误] {detail}", file=sys.stderr)
+            return 2
+        print(f"自动选择串口：{detail}")
+    secs = max(1.0, float(args.seconds))
+    print(f"采集 {port} @ {args.baud}，持续 {secs:g} 秒（板子会被自动复位；加 --no-reset 可关闭）…")
+    cap = capture_serial(port, int(args.baud), secs, reset=not args.no_reset)
+    if cap.get("error"):
+        print(f"[错误] {cap['error']}", file=sys.stderr)
+        return 1
+    raw = cap.get("raw_lines", [])
+    obs = cap.get("json_lines", [])
+    out = Path(args.out)
+    save_log(cap.get("log_text", ""), out)
+    print(f"采集完成：原始 {len(raw)} 行，有效观测 {len(obs)} 条")
+    for line in obs:
+        print(f"  {line}")
+    print(f"日志：{out}")
+    if not obs:
+        print(
+            "提示：没有采到含 id/verdict 的 JSON 行。可能原因：板子未烧录自检固件、"
+            "波特率不是 115200、或复位后未开始输出；按一下板子 RST 再试。",
+            file=sys.stderr,
+        )
+    if args.compare:
+        ns = argparse.Namespace(
+            expected=args.expected,
+            frozen=args.frozen,
+            log=str(out),
+            out=args.reports,
+            board=args.board,
+            build_number=args.build_number,
+            git_commit=args.git_commit,
+        )
+        return cmd_compare(ns)
+    if not obs:
+        return 1
+    print(f"下一步：python -m pincontract compare --expected {args.expected} --log {out}")
+    return 0
+
+
 # ---------------------------------------------------------------- all
 
 
@@ -619,6 +697,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     w.add_argument("--out", default=DEFAULT_FIRMWARE_OUT)
     w.set_defaults(func=cmd_firmware)
+
+    cp = sp.add_parser("capture", help="采集串口实测（自动选唯一 USB 串口，可 --compare 直接比对）")
+    cp.add_argument("--port", help="串口，如 COM5；省略则自动选唯一的 USB 串口")
+    cp.add_argument("--baud", type=int, default=115200, help="波特率（默认 115200）")
+    cp.add_argument("--seconds", type=float, default=12.0, help="采集时长秒数（默认 12）")
+    cp.add_argument("--out", default="reports/serial.log", help="采集日志保存路径")
+    cp.add_argument("--no-reset", action="store_true", help="不自动复位板子（DTR/RTS）")
+    cp.add_argument("--compare", action="store_true", help="采集完直接按期望表比对（等价于接着跑 compare）")
+    cp.add_argument("--expected", default=DEFAULT_FIRMWARE_OUT + "/expected.json",
+                    help="--compare 使用的期望表（默认 firmware/generated/expected.json）")
+    cp.add_argument("--frozen", default=DEFAULT_FROZEN, help="--compare 用于核对期望表是否过期的冻结网表")
+    cp.add_argument("--reports", default="reports", help="--compare 的报告输出目录")
+    cp.add_argument("--board", help="板子标识（写入报告）")
+    cp.add_argument("--build-number", help="Jenkins BUILD_NUMBER")
+    cp.add_argument("--git-commit", help="git commit")
+    cp.set_defaults(func=cmd_capture)
 
     m = sp.add_parser("compare", help="比对实测与期望")
     m.add_argument("--expected", default="firmware/generated/expected.json")

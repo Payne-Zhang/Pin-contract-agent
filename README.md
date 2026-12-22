@@ -20,10 +20,10 @@ cd src/pin-contract-agent
 python tests/test_all.py                                   # 期望：25/25 通过
 
 # 缺陷版：期望 ERROR 2（R1.abs_max TOUT 接 5V、R2.debug_pin GPIO15 启动脚被占），退出码 1
-python -m pincontract.cli all --input data/samples/esp8266_defect_netlist.json --sign judge
+python -m pincontract all --input data/samples/esp8266_defect_netlist.json --sign judge
 
 # 修复版：期望 0 ERROR、知识库 42/42，退出码 0
-python -m pincontract.cli all --input data/samples/esp8266_fixed_netlist.json --sign judge
+python -m pincontract all --input data/samples/esp8266_fixed_netlist.json --sign judge
 ```
 
 （`all` = freeze → check → contract → firmware 一条命令；必须先签核才出契约，这是本项目的真值边界）
@@ -77,7 +77,7 @@ python -m pincontract.cli all --input data/samples/esp8266_fixed_netlist.json --
 
 ### 方式 A：一键部署（含 Jenkins，约 250MB 下载）
 
-双击项目**上层目录**的 `install_all.bat`，自动装 pyserial、注册 `autoF` 全局命令、
+克隆或解压后，**双击仓库根目录的 `install_all.bat`**，自动装 pyserial、注册 `autoF` 全局命令、
 下载 JDK 21 + Jenkins 2.580.3、创建管理员账号、装插件并建 job。每步幂等，重复运行安全。
 Jenkins 装完即可打开 <http://127.0.0.1:8080/>（默认 `admin` / `pca-jenkins`）。
 
@@ -90,7 +90,7 @@ Jenkins 装完即可打开 <http://127.0.0.1:8080/>（默认 `admin` / `pca-jenk
 
 ### 方式 B：只要 GUI（轻量，不下载 250MB）
 
-双击上层 `install_autoF.bat`，之后任意目录输入 `autoF`，浏览器打开 http://127.0.0.1:8765 。
+双击仓库根目录的 `install_autoF.bat`，之后任意目录输入 `autoF`，浏览器打开 http://127.0.0.1:8765 。
 或手动：
 
 ```bash
@@ -121,7 +121,20 @@ export PYTHONPATH="$PWD"     # Windows: set PYTHONPATH=%CD%
 | 3 | 网页第 1 节选 `esp8266_fixed` 点「运行」，再第 2 节点「自动采集并比对」 | 修复版 0 ERROR / 知识库 42/42；串口（端口以页面枚举为准，本例 COM3）自动采集 7 行 → 3 观测 → **PASS 3/0/0/0** | ✅（有板时） |
 
 <!-- 案例 2 的 build_web 目录是运行产物，评委可先用案例 1 或网页第 1 节生成；也可直接跑:
-     python -m pincontract.cli all --input data/samples/esp8266_fixed_netlist.json --sign judge -->
+     python -m pincontract all --input data/samples/esp8266_fixed_netlist.json --sign judge -->
+
+> 两种目录布局都自动识别：脚本在仓库根目录（推荐，克隆下来即是）或在 `io-test-agent` 的
+> 上一层目录（旧打包方式）都能直接运行。
+
+**有板子时，一条命令完成真机采集 + 比对**（需 `pip install pyserial`）：
+
+```bash
+cd src/pin-contract-agent
+python -m pincontract capture --compare --board ESP8266_NODEMCU   # 自动选唯一 USB 串口
+# 期望：采集 7 行 → 3 观测 → PASS 3 / FAIL 0 / MISSING 0 / EXTRA 0，退出码 0
+```
+
+多个串口时加 `--port COM5`；不加 `--compare` 则只采集并保存 `reports/serial.log`。
 
 **故障注入是必要证据**：把样例换成 `esp8266_defect` 应命中 **ERROR 2**
 （`U1.6/TOUT` 接 5V、`U1.13/GPIO15` 启动脚被占）。只证明能抓错不够，还要证明不乱叫。
@@ -154,7 +167,7 @@ AI Agent 赛道须接入模型。本项目支持 7 家 OpenAI 兼容端点，aut
 
 | 厂商 | 模型名 + 版本 | 测试样例 | 预期 / 实测结果 | 运行命令 | 延迟 |
 |---|---|---|---|---|---|
-| 硅基流动 SiliconFlow | `deepseek-ai/DeepSeek-V3` | 五项 AI 工作流（wiki/审查/测试草稿/Jenkinsfile/建议） | 审查抽取 57 脚；测试草稿自测 3/3；Jenkinsfile 保留 freeze/check | 网页第 3 节填 Key → 第 4 节点按钮；或 `python -m pincontract.cli review --input ../eda/esp12f-dev/PCA-ESP12F-DEV.eprj3` | 689 ms |
+| 硅基流动 SiliconFlow | `deepseek-ai/DeepSeek-V3` | 五项 AI 工作流（wiki/审查/测试草稿/Jenkinsfile/建议） | 审查抽取 57 脚；测试草稿自测 3/3；Jenkinsfile 保留 freeze/check | 网页第 3 节填 Key → 第 4 节点按钮；或 `python -m pincontract review --input ../eda/esp12f-dev/PCA-ESP12F-DEV.eprj3` | 689 ms |
 | 智谱 AI | `glm-4-flash` | 端点连通 + 长文生成 | 状态「可用」，与 auto fallback 联动正常 | 网页第 3 节选 zhipu / glm-4-flash →「测试连通」 | 565 ms |
 
 复现详见 [`docs/真实模型联调记录.md`](docs/真实模型联调记录.md)。可复现运行记录（含 Key 配置步骤）

@@ -337,11 +337,14 @@ def capture_and_compare(sample: str, port: str, baud: int, seconds: float, board
     """自动采集串口 → 直接比对契约。观测值来自板子，期望值来自冻结契约。"""
     if sample not in SAMPLES:
         raise ValueError(f"未知样例: {sample}")
+    port = (port or "").strip()
+    if not port:
+        raise ValueError("请填写串口（如 COM5）；可点「刷新」重新扫描本机串口")
     expected = BUILD_ROOT / sample / "firmware" / "expected.json"
     if not expected.is_file():
         raise RuntimeError("请先对同一样例运行一次流水线，生成 expected.json")
     secs = max(2.0, min(60.0, float(seconds)))
-    cap = capture_serial(port or "COM3", int(baud or 115200), secs)
+    cap = capture_serial(port, int(baud or 115200), secs)
     if cap.get("error"):
         raise RuntimeError(cap["error"])
     REPORTS_ROOT.mkdir(parents=True, exist_ok=True)
@@ -730,7 +733,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/capture":
                 self._json(capture_and_compare(
                     str(body.get("sample", "")),
-                    str(body.get("port") or "COM3"),
+                    str(body.get("port") or ""),
                     int(body.get("baud", 115200)),
                     float(body.get("seconds", 12)),
                     str(body.get("board", "")),

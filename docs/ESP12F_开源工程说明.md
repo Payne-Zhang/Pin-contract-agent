@@ -99,13 +99,13 @@ python3 export_netlist.py
 
 # 3) 冻结 + 校验
 export PYTHONPATH="../../src/pin-contract-agent"
-python3 -m pincontract.cli freeze \
+python3 -m pincontract freeze \
   --input netlist.json \
   --lib ../../src/pin-contract-agent/data/device_library.json \
   --af ../../src/pin-contract-agent/data/mcu_af_table.json \
   --build build_good --out build_good/frozen.json --sign "你的名字"
 
-python3 -m pincontract.cli check \
+python3 -m pincontract check \
   --lib ../../src/pin-contract-agent/data/device_library.json \
   --af ../../src/pin-contract-agent/data/mcu_af_table.json \
   --frozen build_good/frozen.json --build build_good --min-coverage 0.95

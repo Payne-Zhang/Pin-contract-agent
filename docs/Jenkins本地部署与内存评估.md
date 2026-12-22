@@ -44,9 +44,9 @@ Jenkins 是 Java 程序，内存 = 堆（Heap）+ 元空间（Metaspace）+ 线�
 
 | 进程 | 峰值 RSS（估） | 说明 |
 |---|---|---|
-| `python -m pincontract.cli freeze/check/contract/firmware` | 40–80 MB | 纯 Python 标准库，无 numpy 之类大依赖 |
-| `python -m pincontract.cli wiki`（AST 扫描） | 80–100 MB | 扫 16 个模块 + wiki 文本，扫完释放 |
-| `python -m pincontract.cli review/gentest/jenkins-gen/advice` | 50–90 MB | 含一次 HTTPS 请求，云端推理不计本地 |
+| `python -m pincontract freeze/check/contract/firmware` | 40–80 MB | 纯 Python 标准库，无 numpy 之类大依赖 |
+| `python -m pincontract wiki`（AST 扫描） | 80–100 MB | 扫 16 个模块 + wiki 文本，扫完释放 |
+| `python -m pincontract review/gentest/jenkins-gen/advice` | 50–90 MB | 含一次 HTTPS 请求，云端推理不计本地 |
 | `gcc` 编译自检固件 | 60–120 MB | 单文件小工程，峰值很短 |
 | `git diff` 变更检测 | < 30 MB | 瞬时 |
 | 网页 GUI `webgui/server.py`（若同时开） | 30–50 MB | 常驻，可与 Jenkins 并行 |

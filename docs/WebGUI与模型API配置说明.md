@@ -129,19 +129,19 @@ AI 写的是「候选」，人 review 后才进主干。
 export PYTHONPATH="$PWD"
 
 # 跑流水线（网页背后就是这几步）
-python -m pincontract.cli freeze \
+python -m pincontract freeze \
   --input data/samples/esp8266_fixed_netlist.json \
   --sign 你的名字 --build build_esp8266 --out build_esp8266/frozen.json
-python -m pincontract.cli check --frozen build_esp8266/frozen.json --build build_esp8266
-python -m pincontract.cli contract --frozen build_esp8266/frozen.json --build build_esp8266
-python -m pincontract.cli firmware --frozen build_esp8266/frozen.json --build build_esp8266 --out build_esp8266/firmware
+python -m pincontract check --frozen build_esp8266/frozen.json --build build_esp8266
+python -m pincontract contract --frozen build_esp8266/frozen.json --build build_esp8266
+python -m pincontract firmware --frozen build_esp8266/frozen.json --build build_esp8266 --out build_esp8266/firmware
 
 # AI 五件事（对应网页第 4 块）
-python -m pincontract.cli wiki
-python -m pincontract.cli review --input ../../eda/esp12f-dev/PCA-ESP12F-DEV.eprj3
-python -m pincontract.cli gentest
-python -m pincontract.cli jenkins-gen
-python -m pincontract.cli advice --build build_esp8266 --reports reports
+python -m pincontract wiki
+python -m pincontract review --input ../../eda/esp12f-dev/PCA-ESP12F-DEV.eprj3
+python -m pincontract gentest
+python -m pincontract jenkins-gen
+python -m pincontract advice --build build_esp8266 --reports reports
 ```
 
 ## 5. LLM 决策的边界（重要）

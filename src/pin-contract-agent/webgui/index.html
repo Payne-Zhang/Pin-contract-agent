@@ -149,10 +149,11 @@
   <h2>2. 实测日志比对</h2>
   <p class="sub">固件从串口打印 JSON 行，与契约逐脚比对，缺失项按失败处理。既能自动采集，也能手动粘贴。</p>
   <div class="row">
-    <div><label>串口</label><select id="port" style="min-width:140px"><option value="">加载中…</option></select></div>
+    <div><label>串口</label><input type="text" id="port" list="portList" placeholder="COM5" style="width:140px"><datalist id="portList"></datalist></div>
     <div><label>波特率</label><input type="number" id="baud" value="115200" style="width:110px"></div>
     <div><label>采集时长(秒)</label><input type="number" id="secs" value="12" min="2" max="60" style="width:80px"></div>
     <div><label>板子标识</label><input type="text" id="board" value="ESP8266_NODEMCU" style="width:180px"></div>
+    <button id="portsBtn" class="ghost mini" title="重新扫描本机串口">刷新</button>
     <button id="capBtn" class="ghost">自动采集并比对</button>
   </div>
   <p class="hint">自动采集前会先复位板子（DTR/RTS），固件上电即打印一遍自检结果；采不到时检查串口是否被占用，或用下方手动粘贴。</p>
@@ -345,16 +346,25 @@ async function init() {
     '<option value="' + esc(x.key) + '">' + esc(x.label) + "</option>").join("");
   $("gentestSample").innerHTML = '<option value="">（不附带契约）</option>' +
     s.samples.map(x => '<option value="' + esc(x.key) + '">' + esc(x.label) + "</option>").join("");
-  const ports = s.ports || [];
-  // COM1 常是主板保留口，优先选第一个非 COM1 的口（真机多在 COM3）
-  const preferred = ports.find(p => !/^COM1$/i.test(p)) || ports[0] || "COM3";
-  $("port").innerHTML = ports.length
-    ? ports.map(p => '<option value="' + esc(p) + '">' + esc(p) + "</option>").join("")
-    : '<option value="COM3">COM3（未检测到串口，可手输）</option>';
-  $("port").value = preferred;
+  fillPorts(s.ports || []);
   presets = s.config.presets || [];
+  try {
+    const savedSign = localStorage.getItem("pca.sign");
+    if (savedSign) $("sign").value = savedSign;
+  } catch (_) {}
   renderConfig(s.config);
   renderArtifacts(s.artifacts || []);
+}
+
+/* 串口是文本框 + datalist：没插板/后插板/列表里没有都能手输，刷新按钮可重新枚举。 */
+function fillPorts(ports, keepValue) {
+  $("portList").innerHTML = ports.map(p => '<option value="' + esc(p) + '"></option>').join("");
+  if (!keepValue || !$("port").value.trim()) {
+    // COM1 常是主板保留口，优先选第一个非 COM1 的口（真机多在 COM3/COM5）
+    const preferred = ports.find(p => !/^COM1$/i.test(p)) || ports[0] || "";
+    $("port").value = preferred;
+  }
+  return ports;
 }
 
 function renderArtifacts(rows) {
@@ -574,6 +584,7 @@ $("runBtn").onclick = async () => {
   $("runBtn").disabled = true;
   msg("runMsg", "运行中…", "busy");
   $("runResult").innerHTML = "";
+  try { localStorage.setItem("pca.sign", $("sign").value.trim() || "web-user"); } catch (_) {}
   try {
     const d = await api("/api/run", {
       sample: $("sample").value, sign: $("sign").value, min_coverage: Number($("mincov").value)
@@ -641,6 +652,16 @@ $("capBtn").onclick = async () => {
         d.bad === 0 ? "ok" : "err");
   } catch (e) { msg("cmpMsg", e.message, "err"); }
   finally { clearInterval(tick); btn.disabled = false; }
+};
+
+$("portsBtn").onclick = async () => {
+  try {
+    const s = await api("/api/status");
+    const ports = fillPorts(s.ports || [], true);
+    msg("cmpMsg", ports.length
+      ? "已刷新串口：" + ports.join("、") + "（也可直接手动输入端口号）"
+      : "未检测到串口；插好板子后再点刷新，或手动输入端口号（如 COM5）。", ports.length ? "ok" : "err");
+  } catch (e) { msg("cmpMsg", e.message, "err"); }
 };
 
 /* ---------------------------------------------------------------- AI 工作流 */
