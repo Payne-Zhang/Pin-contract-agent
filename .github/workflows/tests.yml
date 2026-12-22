@@ -9,12 +9,19 @@ on:
 jobs:
   regression:
     name: 回归测试（无硬件 / Python ${{ matrix.python-version }}）
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        # 3.9 = README 声明的最低版本；3.11 = 主版本；3.13 = 最新
-        python-version: ["3.9", "3.11", "3.13"]
+        # 3.9 = README 声明的最低版本；ubuntu-latest(26.04) 的 python-versions 清单已没有 3.9，
+        # 所以 3.9 固定在 ubuntu-22.04 跑，3.11（主版本）/ 3.13（最新）用 ubuntu-latest
+        include:
+          - os: ubuntu-22.04
+            python-version: "3.9"
+          - os: ubuntu-latest
+            python-version: "3.11"
+          - os: ubuntu-latest
+            python-version: "3.13"
     defaults:
       run:
         working-directory: src/pin-contract-agent
