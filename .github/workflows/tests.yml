@@ -37,14 +37,17 @@ jobs:
       - name: 运行回归测试套件
         run: python tests/test_all.py
 
-      - name: 校验冻结网表未被改动
+      - name: 校验真值文件仍在且可解析
         run: |
           python - <<'PY'
-          import hashlib, pathlib, sys
-          # 真值文件必须与仓库一致：这里只做存在性 + 可解析校验
-          for p in ("frozen", "tests/test_all.py"):
-              q = pathlib.Path(p)
-              if not q.exists():
-                  sys.exit(f"缺失: {p}")
-          print("truth files present:", "frozen", "tests/test_all.py")
+          import json, pathlib, sys
+          # 真值边界：知识库、测试套件、赛事版 Jenkinsfile 必须存在且可用
+          lib = pathlib.Path("data/device_library.json")
+          for q in (lib, pathlib.Path("tests/test_all.py"), pathlib.Path("jenkins/Jenkinsfile")):
+              if not q.is_file():
+                  sys.exit(f"缺失: {q}")
+          devices = json.loads(lib.read_text(encoding="utf-8")).get("devices") or []
+          if not devices:
+              sys.exit("知识库 devices 为空")
+          print(f"truth files ok: device_library.json devices={len(devices)}, tests/test_all.py, jenkins/Jenkinsfile")
           PY

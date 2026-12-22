@@ -307,6 +307,23 @@ def _call_one(provider: dict[str, Any], messages: list[dict[str, str]], req_cfg:
         raise ValueError(f"返回结构不符合 OpenAI 格式: {raw[:300]}") from exc
 
 
+def _error_body(exc: BaseException, limit: int = 200) -> str:
+    """取 HTTP 错误响应体的前若干字符，取不到就给空串。
+
+    真实网络错误一定带着 fp，正常走 read()；但 Python 3.9 里
+    HTTPError(url, code, msg, {}, None).read() 会在临时文件包装器里抛 KeyError
+    （3.10+ 才修），而单测/某些代理层会构造这种无 body 的错误。
+    读错误体本该只是"多一条诊断信息"，不能反过来把处理流程打断。
+    """
+    try:
+        raw = exc.read()  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001 - 无 body 的退化情况，见上文
+        return ""
+    if isinstance(raw, (bytes, bytearray)):
+        return raw.decode("utf-8", "replace")[:limit]
+    return str(raw)[:limit]
+
+
 def chat(
     messages: list[dict[str, str]],
     cfg: dict[str, Any] | None = None,
@@ -352,7 +369,7 @@ def chat(
             return ChatResult(text=text, provider=name, model=str(p.get("model", "")), attempts=attempts)
         except urllib.error.HTTPError as exc:
             reason = f"HTTP {exc.code}"
-            body = exc.read().decode("utf-8", "replace")[:200]
+            body = _error_body(exc)
             attempts.append({"provider": name, "status": "fail", "reason": f"{reason}: {body}"})
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             attempts.append({"provider": name, "status": "fail", "reason": f"网络错误: {exc}"})
