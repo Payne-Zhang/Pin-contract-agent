@@ -32,22 +32,22 @@
 
 ```bash
 # 0. 确认版本
-python -m pincontract.cli --version
+python -m pincontract --version
 
 # 1. 冻结网表（人签核）
-python -m pincontract.cli freeze \
+python -m pincontract freeze \
   --input <工程.eprj3 或 netlist.json> \
   --sign <签核人> \
   --build build --out build/frozen_netlist.json
 
 # 2. 静态校验（R1 电平域 / R2 复用 / R3 上拉与悬空）
-python -m pincontract.cli check --build build --min-coverage 0.8
+python -m pincontract check --build build --min-coverage 0.8
 
 # 3. 生成引脚契约（JSON / MD / CSV）
-python -m pincontract.cli contract --build build
+python -m pincontract contract --build build
 
 # 4. 生成表驱动自检固件与期望表
-python -m pincontract.cli firmware --build build --out firmware/generated
+python -m pincontract firmware --build build --out firmware/generated
 
 # 5. 编译 + 运行（无实物板时用 mock HAL，报告需标注）
 gcc -std=c99 -I firmware/generated -I firmware/mock \
@@ -61,7 +61,7 @@ build/selftest > reports/serial.log
 # 完整步骤见 docs/ESP8266_实操指南.md
 
 # 6. 比对：实测 vs 契约，退出码即流水线结论
-python -m pincontract.cli compare \
+python -m pincontract compare \
   --log reports/serial.log --board <板号> \
   --build-number <CI 构建号> --git-commit <commit>
 ```

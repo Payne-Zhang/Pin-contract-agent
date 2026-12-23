@@ -9,6 +9,7 @@
   pca capture   采集串口实测（自动选端口，可 --compare 直接比对）
   pca compare   比对实测 vs 期望        -> report.md / junit.xml
   pca all       一把跑完前四步
+  pca doctor    环境与基线自检（只读：缺什么、怎么补，一条一行）
 
 AI 扩展（全部产出草稿，不碰真值）：
   pca wiki        扫描源码树生成 AI 上下文 wiki
@@ -51,7 +52,7 @@ from .firmware import save_firmware
 from .knowledge import KnowledgeBase
 from .model import ERROR, INFO, FrozenNetlist, Issue, count_by_severity, sort_issues
 from .rules import coverage, run_all
-from .serial_capture import capture_serial, save_log
+from .serial_capture import capture_serial, pick_serial_port, save_log
 
 DEFAULT_LIB = "data/device_library.json"
 DEFAULT_AF = "data/mcu_af_table.json"
@@ -414,45 +415,30 @@ def cmd_compare(args) -> int:
 # ---------------------------------------------------------------- capture
 
 
-def _pick_serial_port():
-    """自动挑出唯一的 USB 串口。返回 (端口, 说明)；无法确定时端口为 None。
-
-    主板自带的 COM1 等（vid 为空）不参与自动选择；桌面环境常插着调试器/多个
-    串口，此时宁可报清楚候选也不替用户猜。
-    """
-    try:
-        from serial.tools import list_ports
-    except ImportError:
-        return None, "未安装 pyserial。安装：python -m pip install pyserial"
-    try:
-        ports = list(list_ports.comports())
-    except Exception as exc:  # noqa: BLE001 - 枚举失败按可操作提示返回
-        return None, f"枚举串口失败：{type(exc).__name__}: {exc}"
-    usb = [p for p in ports if getattr(p, "vid", None) is not None]
-    if len(usb) == 1:
-        p = usb[0]
-        return p.device, f"{p.device}（{p.description}）"
-    listing = "、".join(f"{p.device}（{p.description}）" for p in ports) or "无"
-    if not usb:
-        return None, f"未发现 USB 串口；当前系统串口：{listing}。请插好板子后用 --port 指定"
-    candidates = "、".join(p.device for p in usb)
-    return None, f"发现 {len(usb)} 个 USB 串口（{candidates}），请用 --port 指定其中一个"
-
-
 def cmd_capture(args) -> int:
     """从串口读实测观测；可选择直接与期望表比对。"""
     port = args.port
     if port:
         print(f"使用指定串口：{port}")
     else:
-        port, detail = _pick_serial_port()
+        port, detail = pick_serial_port()
         if not port:
             print(f"[错误] {detail}", file=sys.stderr)
             return 2
         print(f"自动选择串口：{detail}")
     secs = max(1.0, float(args.seconds))
+    # 期望表可读时，采齐全部用例即提前结束；缺项仍读满 --seconds，不会漏判 MISSING
+    stop_ids: set[str] | None = None
+    exp_path = Path(args.expected)
+    if exp_path.is_file():
+        try:
+            ep = json.loads(exp_path.read_text(encoding="utf-8"))
+            ids = {str(c.get("id")) for c in ep.get("cases", []) if isinstance(c, dict) and c.get("id")}
+            stop_ids = ids or None
+        except (OSError, ValueError, AttributeError):
+            stop_ids = None
     print(f"采集 {port} @ {args.baud}，持续 {secs:g} 秒（板子会被自动复位；加 --no-reset 可关闭）…")
-    cap = capture_serial(port, int(args.baud), secs, reset=not args.no_reset)
+    cap = capture_serial(port, int(args.baud), secs, reset=not args.no_reset, stop_ids=stop_ids)
     if cap.get("error"):
         print(f"[错误] {cap['error']}", file=sys.stderr)
         return 1
@@ -461,6 +447,8 @@ def cmd_capture(args) -> int:
     out = Path(args.out)
     save_log(cap.get("log_text", ""), out)
     print(f"采集完成：原始 {len(raw)} 行，有效观测 {len(obs)} 条")
+    if cap.get("stopped_early"):
+        print(f"已集齐期望表全部 {len(stop_ids or ())} 项，提前结束（上限 {secs:g} 秒）")
     for line in obs:
         print(f"  {line}")
     print(f"日志：{out}")
@@ -485,6 +473,18 @@ def cmd_capture(args) -> int:
         return 1
     print(f"下一步：python -m pincontract compare --expected {args.expected} --log {out}")
     return 0
+
+
+def cmd_doctor(args) -> int:
+    """环境与基线自检（只读）：一条命令说清缺什么、怎么补。"""
+    from .doctor import render_doctor, run_doctor
+
+    result = run_doctor(Path.cwd(), jenkins_url=(args.jenkins_url or None))
+    if getattr(args, "json", False):
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print(render_doctor(result))
+    return 0 if result.get("ok") else 1
 
 
 # ---------------------------------------------------------------- all
@@ -578,7 +578,7 @@ def cmd_autopilot(args) -> int:
         print(line)
     if result.get("ok"):
         print(f"[完成] 第 {result.get('rounds')} 轮通过并已提升为常驻脚本：{autopilot.PROMOTE_TARGET}")
-        print(f"回滚：python -m pincontract.cli autopilot-rollback")
+        print(f"回滚：python -m pincontract autopilot-rollback")
         return 0
     print(f"[失败] {result.get('rounds')} 轮均未通过，常驻脚本未被改动：", file=sys.stderr)
     for h in result.get("history", []):
@@ -701,7 +701,8 @@ def build_parser() -> argparse.ArgumentParser:
     cp = sp.add_parser("capture", help="采集串口实测（自动选唯一 USB 串口，可 --compare 直接比对）")
     cp.add_argument("--port", help="串口，如 COM5；省略则自动选唯一的 USB 串口")
     cp.add_argument("--baud", type=int, default=115200, help="波特率（默认 115200）")
-    cp.add_argument("--seconds", type=float, default=12.0, help="采集时长秒数（默认 12）")
+    cp.add_argument("--seconds", type=float, default=12.0,
+                    help="采集时长上限秒数（默认 12；期望表全部用例都采到时会提前结束）")
     cp.add_argument("--out", default="reports/serial.log", help="采集日志保存路径")
     cp.add_argument("--no-reset", action="store_true", help="不自动复位板子（DTR/RTS）")
     cp.add_argument("--compare", action="store_true", help="采集完直接按期望表比对（等价于接着跑 compare）")
@@ -727,6 +728,12 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--build-number", help="Jenkins BUILD_NUMBER")
     m.add_argument("--git-commit", help="git commit")
     m.set_defaults(func=cmd_compare)
+
+    d = sp.add_parser("doctor", help="环境与基线自检（只读：Python/知识库/串口/真值基线/模型配置/Jenkins）")
+    d.add_argument("--json", action="store_true", help="以 JSON 输出，便于 CI / 脚本读取")
+    d.add_argument("--jenkins-url", default="http://127.0.0.1:8080",
+                   help="Jenkins 地址；传空串跳过该项检查")
+    d.set_defaults(func=cmd_doctor)
 
     v = sp.add_parser("advice", help="LLM 给下一步建议（不碰真值）")
     v.add_argument("--build", default=DEFAULT_BUILD)

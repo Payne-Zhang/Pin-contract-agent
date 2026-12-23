@@ -647,7 +647,8 @@ $("capBtn").onclick = async () => {
     }, secs * 1000 + 60000);
     $("log").value = d.log_tail;  // 把采集到的原始行回填到文本框，便于留档/手工复核
     renderCmpResult(d, "cmpMsg", "cmpResult");
-    msg("cmpMsg", "采集 " + d.raw_lines + " 行（有效观测 " + d.observations + " 条）· " +
+    msg("cmpMsg", "采集 " + d.raw_lines + " 行（有效观测 " + d.observations + " 条" +
+        (d.stopped_early ? "，已集齐全部用例提前结束" : "") + "）· " +
         (d.bad === 0 ? "全部一致" : d.bad + " 项不一致") + " · 日志：" + d.log_path,
         d.bad === 0 ? "ok" : "err");
   } catch (e) { msg("cmpMsg", e.message, "err"); }

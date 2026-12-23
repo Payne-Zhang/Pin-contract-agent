@@ -14,11 +14,47 @@ from pathlib import Path
 from typing import Any, Callable
 
 
+def pick_serial_port() -> tuple[str | None, str]:
+    """自动挑出唯一的 USB 串口。返回 (端口, 说明)；无法确定时端口为 None。
+
+    主板自带的 COM1 等（vid 为空）不参与自动选择；桌面环境常插着调试器/多个
+    串口，此时宁可报清楚候选也不替用户猜。
+    """
+    try:
+        from serial.tools import list_ports
+    except ImportError:
+        return None, "未安装 pyserial。安装：python -m pip install pyserial"
+    try:
+        ports = list(list_ports.comports())
+    except Exception as exc:  # noqa: BLE001 - 枚举失败按可操作提示返回
+        return None, f"枚举串口失败：{type(exc).__name__}: {exc}"
+    usb = [p for p in ports if getattr(p, "vid", None) is not None]
+    if len(usb) == 1:
+        p = usb[0]
+        return p.device, f"{p.device}（{p.description}）"
+    listing = "、".join(f"{p.device}（{p.description}）" for p in ports) or "无"
+    if not usb:
+        return None, f"未发现 USB 串口；当前系统串口：{listing}。请插好板子后用 --port 指定"
+    candidates = "、".join(p.device for p in usb)
+    return None, f"发现 {len(usb)} 个 USB 串口（{candidates}），请用 --port 指定其中一个"
+
+
 def _default_reader(port: str, baud: int):
     """默认用 pyserial 打开串口；返回一个上下文管理器。"""
     import serial  # type: ignore
 
     return serial.Serial(port, baud, timeout=0.3)
+
+
+def _port_present(port: str) -> bool | None:
+    """端口是否仍在系统枚举里；None 表示无法判断（pyserial 不可用/枚举失败）。"""
+    try:
+        from serial.tools import list_ports
+
+        want = str(port).lower()
+        return any(str(p.device).lower() == want for p in list_ports.comports())
+    except Exception:  # noqa: BLE001 - 仅用于把报错说得更准，失败不升级
+        return None
 
 
 def _try_reset(ser: Any) -> None:
@@ -57,10 +93,14 @@ def capture_serial(
     *,
     reader_factory: Callable[[str, int], Any] | None = None,
     reset: bool = True,
+    stop_ids: set[str] | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
     now_fn: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
     """采集串口，返回原始行、有效 JSON 行与合并后的日志文本。
+
+    stop_ids: 期望表里的用例 id 集合。给了就边读边对：全部采到即提前结束，
+    不用干等满 --seconds（缺项时仍会读满时长，MISSING 不会被悄悄漏掉）。
 
     返回字段：
       raw_lines   - 所有非空文本行（含 boot/done 等事件行）
@@ -68,16 +108,22 @@ def capture_serial(
       log_text    - 可直接喂给 compare 的日志（事件行 + JSON 行）
       observations- 提取到的观测条数
       truncated   - 是否因超时提前结束（正常采集完为 False）
+      stopped_early - 是否因 stop_ids 全部采齐而提前结束
     """
     factory = reader_factory or _default_reader
+    wanted = {str(x) for x in stop_ids} if stop_ids else set()
+    seen: set[str] = set()
     raw_lines: list[str] = []
     deadline = now_fn() + seconds
     truncated = False
+    stopped_early = False
+    opened_ok = False
     try:
         ser = factory(port, baud)
         # 支持上下文管理器（pyserial）与普通对象（测试假串口）
         cm = ser if hasattr(ser, "__enter__") else None
         opened = cm.__enter__() if cm is not None else ser
+        opened_ok = True
         try:
             if reset:
                 _try_reset(opened)
@@ -89,6 +135,16 @@ def capture_serial(
                 line = chunk.decode("utf-8", "replace").strip() if isinstance(chunk, bytes) else str(chunk).strip()
                 if line:
                     raw_lines.append(line)
+                    if wanted and line.startswith("{"):
+                        try:
+                            obj = json.loads(line)
+                        except json.JSONDecodeError:
+                            obj = None
+                        if _is_observation(obj) and str(obj.get("id")) in wanted:
+                            seen.add(str(obj["id"]))
+                            if seen >= wanted:
+                                stopped_early = True
+                                break
         finally:
             if cm is not None:
                 cm.__exit__(None, None, None)
@@ -97,7 +153,13 @@ def capture_serial(
         hint = ""
         detail = f"{type(exc).__name__}: {exc}"
         if type(exc).__name__ == "SerialException":
-            if "PermissionError" in detail or "拒绝访问" in detail or "Access is denied" in detail:
+            present = _port_present(port)
+            if opened_ok and present is False:
+                # 采集中途设备掉线（USB 松动/驱动重置）：此时再猜「被占用」会误导
+                hint = "串口在采集过程中从系统消失：USB 线松动、板子掉电或驱动重置，重新插拔 USB 后重试"
+            elif not opened_ok and present is False:
+                hint = f"没有这个端口：{port} 未在系统中枚举到（端口号变了，或板子没插上）"
+            elif "PermissionError" in detail or "拒绝访问" in detail or "Access is denied" in detail:
                 hint = ("端口打不开：可能被别的程序占用（串口助手 / Arduino IDE）、端口号已变，"
                         "或缺少 CH340 / CP210x 驱动")
             elif "could not open port" in detail:
@@ -110,6 +172,7 @@ def capture_serial(
             "log_text": "",
             "observations": 0,
             "truncated": truncated,
+            "stopped_early": stopped_early,
         }
 
     json_lines: list[str] = []
@@ -131,6 +194,7 @@ def capture_serial(
         "log_text": log_text,
         "observations": len(json_lines),
         "truncated": truncated,
+        "stopped_early": stopped_early,
     }
 
 

@@ -37,12 +37,12 @@
     "reports/diff.json"
   ],
   "commands": {
-    "version": "python -m pincontract.cli --version",
-    "freeze": "python -m pincontract.cli freeze --input <project> --sign <signer>",
-    "check": "python -m pincontract.cli check --min-coverage 0.8",
-    "contract": "python -m pincontract.cli contract",
-    "firmware": "python -m pincontract.cli firmware",
-    "compare": "python -m pincontract.cli compare --log <serial.log> --board <board>"
+    "version": "python -m pincontract --version",
+    "freeze": "python -m pincontract freeze --input <project> --sign <signer>",
+    "check": "python -m pincontract check --min-coverage 0.8",
+    "contract": "python -m pincontract contract",
+    "firmware": "python -m pincontract firmware",
+    "compare": "python -m pincontract compare --log <serial.log> --board <board>"
   },
   "hard_rules": [
     "AI 不定义真值",

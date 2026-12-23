@@ -7,21 +7,21 @@
 
 | 编号 | 验收项 | 判定标准 | 复现命令 | 状态 |
 |---|---|---|---|---|
-| A1 | 网表可冻结 | 生成 `frozen_netlist.json`，含 sha256 与签核人 | `python -m pincontract.cli freeze --input data/samples/sample_board_netlist.json --sign 爽哥` | ✅ |
+| A1 | 网表可冻结 | 生成 `frozen_netlist.json`，含 sha256 与签核人 | `python -m pincontract freeze --input data/samples/sample_board_netlist.json --sign 爽哥` | ✅ |
 | A2 | 完整性自检能抓漏脚 | 删掉任一引脚后，自检报错且不写文件 | `python tests/test_all.py`（T2b） | ✅ |
-| A3 | 未签核拒绝生成契约 | 无 `--sign` 时 `contract` 返回码 2 | `python -m pincontract.cli contract` | ✅ |
-| A4 | 抓到电平域冲突 | 缺陷板报 `R1.abs_max` @ U1.11 | `python -m pincontract.cli check` | ✅ |
+| A3 | 未签核拒绝生成契约 | 无 `--sign` 时 `contract` 返回码 2 | `python -m pincontract contract` | ✅ |
+| A4 | 抓到电平域冲突 | 缺陷板报 `R1.abs_max` @ U1.11 | `python -m pincontract check` | ✅ |
 | A5 | 抓到 SWD 被占 | 缺陷板报 `R2.debug_pin` @ U1.34 与 U1.37 | 同上 | ✅ |
 | A6 | 抓到缺上拉 | 缺陷板报 `R3.missing_pullup` @ I2C1_SCL/SDA | 同上 | ✅ |
 | A7 | 抓到复用不支持 | 缺陷板报 `R2.af_unsupported` @ U1.27/U1.28 | 同上 | ✅ |
 | A8 | 正确设计零误报 | 修复版 0 ERROR 0 WARN | `python tests/test_all.py`（T2） | ✅ |
 | A9 | 每条告警可追溯 | 告警含 `table_ref`，指向知识库具体字段 | 查看 `build/issues.md` | ✅ |
-| A10 | 契约三格式输出 | `.json` / `.md` / `.csv` 均非空 | `python -m pincontract.cli contract` | ✅ |
+| A10 | 契约三格式输出 | `.json` / `.md` / `.csv` 均非空 | `python -m pincontract contract` | ✅ |
 | A11 | 生成固件可编译 | gcc 零错误 | `gcc -std=c99 -I firmware/generated -I firmware/mock firmware/generated/board_pins.c firmware/generated/main_selftest.c firmware/mock/hal_mock.c -o build/selftest` | ✅ |
 | A12 | 生成固件可运行 | 输出 `{"event":"end",...}` | `./build/selftest` | ✅ |
 | A13 | 比对识别不一致 | FAIL / MISSING / EXTRA 均能报 | `python tests/test_all.py`（T3） | ✅ |
 | A14 | 串口噪声容忍 | 混入启动打印仍能正确解析 | 同上（T3b） | ✅ |
-| A15 | 失败退出码正确 | 不一致时退出码 1 | `python -m pincontract.cli compare --log <fault.log>` | ✅ |
+| A15 | 失败退出码正确 | 不一致时退出码 1 | `python -m pincontract compare --log <fault.log>` | ✅ |
 | A16 | JUnit 可被 Jenkins 消费 | `reports/junit.xml` 结构合法 | `cat reports/junit.xml` | ✅ |
 | A17 | `.eprj3` 文件夹工程可抽取 | 官方 `.enet` 抽取后通过完整性自检 | `python tests/test_all.py`（T5） | ✅ |
 | A18 | zip 内 `.enet` 可抽取 | 迁移数据 zip 内官方网表可识别 | 同上（T6） | ✅ |

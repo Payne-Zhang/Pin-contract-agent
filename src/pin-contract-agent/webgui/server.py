@@ -343,8 +343,16 @@ def capture_and_compare(sample: str, port: str, baud: int, seconds: float, board
     expected = BUILD_ROOT / sample / "firmware" / "expected.json"
     if not expected.is_file():
         raise RuntimeError("请先对同一样例运行一次流水线，生成 expected.json")
+    stop_ids: set[str] | None = None
+    try:
+        ep = json.loads(expected.read_text(encoding="utf-8"))
+        ids = {str(c.get("id")) for c in ep.get("cases", []) if isinstance(c, dict) and c.get("id")}
+        stop_ids = ids or None
+    except (OSError, ValueError, AttributeError):
+        stop_ids = None
     secs = max(2.0, min(60.0, float(seconds)))
-    cap = capture_serial(port, int(baud or 115200), secs)
+    # 期望表全部用例都采到即提前返回，少等几秒；缺项时仍读满 secs
+    cap = capture_serial(port, int(baud or 115200), secs, stop_ids=stop_ids)
     if cap.get("error"):
         raise RuntimeError(cap["error"])
     REPORTS_ROOT.mkdir(parents=True, exist_ok=True)
@@ -353,6 +361,7 @@ def capture_and_compare(sample: str, port: str, baud: int, seconds: float, board
     cmp = run_compare(sample, cap["log_text"], board or "ESP8266_NODEMCU")
     return {
         "port": port, "baud": baud, "seconds": secs,
+        "stopped_early": bool(cap.get("stopped_early")),
         "raw_lines": len(cap["raw_lines"]),
         "observations": cap["observations"],
         "log_path": _rel(log_path),

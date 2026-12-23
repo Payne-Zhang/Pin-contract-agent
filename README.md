@@ -17,7 +17,8 @@ AI 审查/测试草稿/Jenkins 闭环。全程以**人工签核的冻结网表**
 
 ```bash
 cd src/pin-contract-agent
-python tests/test_all.py                                   # 期望：25/25 通过
+python -m pincontract doctor                                # 环境/基线自检：缺什么、怎么补，一条一行
+python tests/test_all.py                                   # 期望：28/28 通过
 
 # 缺陷版：期望 ERROR 2（R1.abs_max TOUT 接 5V、R2.debug_pin GPIO15 启动脚被占），退出码 1
 python -m pincontract all --input data/samples/esp8266_defect_netlist.json --sign judge
@@ -116,7 +117,7 @@ export PYTHONPATH="$PWD"     # Windows: set PYTHONPATH=%CD%
 
 | # | 命令 | 预期结果 | 离线 |
 |---|---|---|---|
-| 1 | `python tests/test_all.py` | **25/25 通过**（本机无 gcc 时 T4 按设计跳过，其余 24 项实跑） | ✅ |
+| 1 | `python tests/test_all.py` | **28/28 通过**（本机无 gcc 时 T4 按设计跳过，其余 27 项实跑） | ✅ |
 | 2 | `python scripts/mock_selftest.py --input build_web/esp8266_fixed/firmware/board_pins.c` | `PASS 3 / FAIL 0`；加 `--inject-fault` 应变 FAIL（证明不是假绿灯） | ✅ |
 | 3 | 网页第 1 节选 `esp8266_fixed` 点「运行」，再第 2 节点「自动采集并比对」 | 修复版 0 ERROR / 知识库 42/42；串口（端口以页面枚举为准，本例 COM3）自动采集 7 行 → 3 观测 → **PASS 3/0/0/0** | ✅（有板时） |
 
@@ -135,6 +136,8 @@ python -m pincontract capture --compare --board ESP8266_NODEMCU   # 自动选唯
 ```
 
 多个串口时加 `--port COM5`；不加 `--compare` 则只采集并保存 `reports/serial.log`。
+期望表里的用例**全部采到即提前结束**（通常 2–3 秒，不必等满 12 秒）；有缺项时照旧读满时长，
+缺项交给 `compare` 判 `MISSING`，不会被提前结束掩盖。
 
 **故障注入是必要证据**：把样例换成 `esp8266_defect` 应命中 **ERROR 2**
 （`U1.6/TOUT` 接 5V、`U1.13/GPIO15` 启动脚被占）。只证明能抓错不够，还要证明不乱叫。
@@ -198,7 +201,8 @@ AI Agent 赛道须接入模型。本项目支持 7 家 OpenAI 兼容端点，aut
 
 - **许可证：MIT**（见 [`LICENSE`](LICENSE)），可自由用于商业与非商业场景，仅需保留版权声明。
 - **持续集成**：[`.github/workflows/tests.yml`](.github/workflows/tests.yml) 在每次 push 时
-  以 Ubuntu + Python 3.11 跑完整回归；串口与模型调用均用注入的假实现替代，**不需要任何硬件**。
+  以 Ubuntu + **Python 3.9 / 3.11 / 3.13** 矩阵跑完整回归（3.9 固定 `ubuntu-22.04`，因新版镜像已无 3.9 预编译包）；
+  串口与模型调用均用注入的假实现替代，**不需要任何硬件**。
 - **密钥边界**：真实 API Key 不入库；[`config/model_api.example.json`](src/pin-contract-agent/config/model_api.example.json)
   的 `api_key` 全为空串，可用 `env:变量名` 从环境变量读取。
 

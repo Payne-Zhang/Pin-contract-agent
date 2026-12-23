@@ -183,7 +183,7 @@ def self_heal_cycle(
                 "// AI 自愈闭环生成并实测通过的流水线\n"
                 f"// 生成端点: {gen.get('provider','?')} / {gen.get('model','?')}\n"
                 f"// 提升时间: {datetime.now().isoformat(timespec='seconds')}\n"
-                f"// 可通过 python -m pincontract.cli autopilot-rollback 回滚\n"
+                f"// 可通过 python -m pincontract autopilot-rollback 回滚\n"
             ),
         )
         passed = True

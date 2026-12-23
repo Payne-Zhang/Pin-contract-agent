@@ -839,6 +839,172 @@ def test_autopilot_never_promotes_when_gate_fails() -> None:
     print("  T23 通过：门禁拦截弱化了校验的草稿")
 
 
+def test_doctor_is_read_only_and_flags_stale_baseline() -> None:
+    """T24：自检只读、缺项分级、基线过期判 MISS；CLI --json 可被 CI 读取。"""
+    import shutil
+
+    from pincontract.doctor import MISS, WARN, render_doctor, run_doctor
+
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        # 空目录：知识库缺失是必需项 → 不能报「可运行」
+        empty = run_doctor(base, jenkins_url=None, check_serial=False)
+        assert empty["ok"] is False, empty
+        assert any(c["level"] == MISS and c["name"] == "器件知识库" for c in empty["checks"]), empty
+        assert "结论：" in render_doctor(empty)
+
+        # 补上知识库：全新克隆状态应为 ok（其余是提示，不误报缺失）
+        (base / "data").mkdir()
+        for n in ("device_library.json", "mcu_af_table.json"):
+            shutil.copyfile(ROOT / "data" / n, base / "data" / n)
+        before = {p.relative_to(base) for p in base.rglob("*")}
+        fresh = run_doctor(base, jenkins_url=None, check_serial=False)
+        assert fresh["ok"] is True, fresh
+        assert not any(c["level"] == MISS for c in fresh["checks"]), fresh
+        assert any(c["level"] == WARN and c["name"] == "冻结网表" for c in fresh["checks"]), fresh
+
+        # 冻结网表与期望表源哈希不一致 → MISS，并给出重跑 firmware 的指引
+        (base / "build").mkdir()
+        (base / "build" / "frozen_netlist.json").write_text(json.dumps({
+            "schema": "t", "frozen_at": "", "source": "t", "sha256": "a" * 64,
+            "signed_by": "tester", "devices": [], "pins": [],
+        }), encoding="utf-8")
+        exp = base / "firmware" / "generated"
+        exp.mkdir(parents=True)
+        (exp / "expected.json").write_text(json.dumps({
+            "cases": [{"id": "A", "verdict": "PASS"}], "source_sha256": "b" * 64,
+        }), encoding="utf-8")
+        stale = run_doctor(base, jenkins_url=None, check_serial=False)
+        assert stale["ok"] is False, stale
+        hit = next(c for c in stale["checks"] if c["name"] == "期望表")
+        assert hit["level"] == MISS and "基线过期" in hit["detail"], hit
+        assert "firmware" in hit["hint"], hit
+
+        # 全程只读：除测试自己写的文件外没有新增/改动
+        after = {p.relative_to(base) for p in base.rglob("*")}
+        assert after - before == {
+            Path("build"), Path("build/frozen_netlist.json"),
+            Path("firmware"), Path("firmware/generated"), Path("firmware/generated/expected.json"),
+        }, (before, after)
+
+    # CLI 接线：--json 输出可解析、退出码与 ok 一致
+    r = subprocess.run(
+        [sys.executable, "-m", "pincontract", "doctor", "--json", "--jenkins-url", ""],
+        cwd=ROOT, capture_output=True, text=True, timeout=60,
+    )
+    out = json.loads(r.stdout)
+    assert out["version"] and out["checks"], out
+    assert (r.returncode == 0) == bool(out["ok"]), (r.returncode, out.get("counts"))
+    print("  T24 通过：doctor 分级准确、基线过期判 MISS、只读且 --json 可解析")
+
+
+def test_capture_stops_early_only_when_all_expected_seen() -> None:
+    """T25：期望表用例全采齐即提前结束；缺项时读满时长，不少报 MISSING。"""
+    from pincontract.serial_capture import capture_serial
+
+    payload = [
+        b'{"event":"boot"}',
+        b'{"id":"D1.1","verdict":"PASS"}',
+        b'{"id":"U1.6","verdict":"PASS"}',
+        b'{"id":"U1.13","verdict":"PASS"}',
+        b'{"event":"done"}',
+    ]
+
+    class FakeSer:
+        def __init__(self, data):
+            self.data = list(data)
+            self.i = 0
+            self.calls = 0
+            self.dtr = False
+            self.rts = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def reset_input_buffer(self):
+            pass
+
+        def readline(self):
+            self.calls += 1
+            if self.i >= len(self.data):
+                return b""
+            v = self.data[self.i]
+            self.i += 1
+            return v
+
+    class Clock:
+        def __init__(self):
+            self.t = 0.0
+
+        def __call__(self):
+            self.t += 0.1
+            return self.t
+
+    ser = FakeSer(payload)
+    cap = capture_serial("COM9", 115200, 5.0, reader_factory=lambda p, b: ser,
+                         stop_ids={"D1.1", "U1.6", "U1.13"},
+                         sleep_fn=lambda s: None, now_fn=Clock())
+    assert cap["stopped_early"] is True, cap
+    assert cap["observations"] == 3, cap
+    assert ser.calls == 4, f"采齐后不应继续读：calls={ser.calls}"
+
+    # 期望表里有一项板子没上报 → 不提前结束，读满时长并把缺项留给 compare 判 MISSING
+    ser2 = FakeSer(payload)
+    cap2 = capture_serial("COM9", 115200, 5.0, reader_factory=lambda p, b: ser2,
+                          stop_ids={"D1.1", "U1.6", "U1.13", "U9.9"},
+                          sleep_fn=lambda s: None, now_fn=Clock())
+    assert cap2["stopped_early"] is False, cap2
+    assert cap2["observations"] == 3 and '"done"' in cap2["log_text"], cap2
+    assert ser2.calls > len(payload), f"缺项时应继续读到超时：calls={ser2.calls}"
+    print("  T25 通过：串口采集采齐即提前结束；缺项时读满不省略")
+
+
+def test_serial_errors_distinguish_vanished_from_busy() -> None:
+    """T26：串口报错要分清「没这个口 / 中途掉线 / 被占用」，别一股脑说被占用。"""
+    from unittest.mock import patch
+
+    from pincontract import serial_capture as sc
+
+    class SerialException(Exception):
+        pass
+
+    class Boom:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def reset_input_buffer(self):
+            pass
+
+        def readline(self):
+            raise SerialException("ClearCommError failed (PermissionError(13, '拒绝访问。', None, 5))")
+
+    def open_fail(port, baud):
+        raise SerialException(f"could not open port '{port}': PermissionError(13, '拒绝访问。', None, 5)")
+
+    # 1) 打开就失败且系统里没有这个端口 → 直说「没有这个端口」
+    with patch.object(sc, "_port_present", return_value=False):
+        r1 = sc.capture_serial("COM99", 115200, 1.0, reader_factory=open_fail)
+    assert "没有这个端口" in r1["error"], r1
+    assert r1["stopped_early"] is False
+
+    # 2) 已打开、采集中途设备从系统消失 → 指向 USB 松动/重新插拔，而不是「被占用」
+    with patch.object(sc, "_port_present", return_value=False):
+        r2 = sc.capture_serial("COM5", 115200, 1.0, reader_factory=lambda p, b: Boom(), reset=False)
+    assert "从系统消失" in r2["error"] and "重新插拔" in r2["error"], r2
+
+    # 3) 端口还在但打不开 → 才提示被占用/驱动
+    with patch.object(sc, "_port_present", return_value=True):
+        r3 = sc.capture_serial("COM5", 115200, 1.0, reader_factory=open_fail)
+    assert "被别的程序占用" in r3["error"], r3
+    print("  T26 通过：串口报错分清没这个口 / 中途掉线 / 被占用")
+
+
 # ---------------------------------------------------------------- runner
 
 def main() -> int:
@@ -868,6 +1034,9 @@ def main() -> int:
         test_serial_capture_extracts_json_lines,
         test_autopilot_gate_retry_and_promote,
         test_autopilot_never_promotes_when_gate_fails,
+        test_doctor_is_read_only_and_flags_stale_baseline,
+        test_capture_stops_early_only_when_all_expected_seen,
+        test_serial_errors_distinguish_vanished_from_busy,
     ]
     failed = 0
     print(f"运行 {len(tests)} 个测试案例\n")
