@@ -9,7 +9,7 @@
 边界说明：输出明确标注 MOCK_MODE，只用于 CI 链路验证，
 绝不冒充板级实测。真正板级结论请用 scripts/run_hardware_test.sh。
 
-故障注入：--inject-fault 会让指定引脚 FAIL，用于证明比对器会亮红灯。
+故障注入：--inject-fault 会让第一个探针 FAIL（与具体板型无关），用于证明比对器会亮红灯。
 """
 from __future__ import annotations
 
@@ -52,26 +52,31 @@ def run(probes: list[dict], inject_fault: bool) -> int:
     print('{"event":"mock_hal_init","mode":"MOCK_MODE"}')
 
     passed = failed = skipped = 0
+    if inject_fault:
+        first = probes[0]
+        print(json.dumps({"event": "fault_injected",
+                          "target": f'{first["ref"]}.{first["pin"]}'}, ensure_ascii=False))
     print(json.dumps({"event": "begin", "count": len(probes)}))
 
-    for t in probes:
+    for idx, t in enumerate(probes):
         ident = f'{t["ref"]}.{t["pin"]}'
-        name, net, action = t["pin_name"], t["net"], t["action"]
+        name, action = t["pin_name"], t["action"]
         h = fnv1a32(name)
+        fault = inject_fault and idx == 0  # 注入只打第一个探针：任何板型都能演示红灯
 
         if action == "ACT_GPIO_TOGGLE":
-            rc = -1 if (inject_fault and name == "PC13") else (0 if h % 17 else -1)
+            rc = -1 if fault else (0 if h % 17 else -1)
             verdict, detail = ("PASS", "toggle ok") if rc == 0 else ("FAIL", "toggle no effect")
         elif action == "ACT_GPIO_READ":
-            v = -1 if (inject_fault and name == "PB2") else h % 2
+            v = -1 if fault else h % 2
             verdict, detail = ("PASS", "read high" if v else "read low") if v >= 0 else ("FAIL", "read invalid")
         elif action == "ACT_I2C_BUS":
-            ack = 0 if (inject_fault and net == "I2C1_SDA") else 1
+            ack = 0 if fault else 1
             verdict, detail = ("PASS", "device acked") if ack > 0 else ("FAIL", "no ack")
         elif action == "ACT_SPI_BUS":
-            verdict, detail = ("PASS", "spi toggling")
+            verdict, detail = ("FAIL", "spi no response") if fault else ("PASS", "spi toggling")
         elif action == "ACT_ADC_READ":
-            mv = 200 + h % 3000
+            mv = 4095 if fault else (200 + h % 3000)
             verdict, detail = ("PASS", "adc in range") if mv <= 3300 else ("FAIL", "adc over range")
         else:
             skipped += 1
@@ -92,7 +97,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Python mock HAL 自检（链路验证，非板级实测）")
     ap.add_argument("--input", default="firmware/generated/board_pins.c",
                     help="固件生成器输出的 board_pins.c")
-    ap.add_argument("--inject-fault", action="store_true", help="模拟引脚失效，验证比对器能抓 FAIL")
+    ap.add_argument("--inject-fault", action="store_true", help="模拟第一个探针失效，验证比对器能抓 FAIL")
     args = ap.parse_args()
 
     path = Path(args.input)

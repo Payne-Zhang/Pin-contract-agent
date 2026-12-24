@@ -7,6 +7,7 @@
   pca contract  生成引脚契约            -> pin_contract.{json,md,csv}
   pca firmware  生成自检固件 + 期望表   -> pin_tests.h / expected.json
   pca capture   采集串口实测（自动选端口，可 --compare 直接比对）
+  pca sketch    把固件产物拼成 Arduino sketch 目录（IDE 可直接打开上传）
   pca compare   比对实测 vs 期望        -> report.md / junit.xml
   pca all       一把跑完前四步
   pca doctor    环境与基线自检（只读：缺什么、怎么补，一条一行）
@@ -53,6 +54,7 @@ from .knowledge import KnowledgeBase
 from .model import ERROR, INFO, FrozenNetlist, Issue, count_by_severity, sort_issues
 from .rules import coverage, run_all
 from .serial_capture import capture_serial, pick_serial_port, save_log
+from .sketch import SketchError, build_sketch
 
 DEFAULT_LIB = "data/device_library.json"
 DEFAULT_AF = "data/mcu_af_table.json"
@@ -451,6 +453,18 @@ def cmd_capture(args) -> int:
         print(f"已集齐期望表全部 {len(stop_ids or ())} 项，提前结束（上限 {secs:g} 秒）")
     for line in obs:
         print(f"  {line}")
+    if stop_ids and obs and not cap.get("stopped_early"):
+        seen: set[str] = set()
+        for line in obs:
+            try:
+                seen.add(str(json.loads(line).get("id")))
+            except (ValueError, AttributeError):
+                pass
+        lack = sorted(str(x) for x in stop_ids - seen)
+        if lack:
+            shown = "、".join(lack[:6]) + ("…" if len(lack) > 6 else "")
+            print(f"提示：缺 {len(lack)} 项未采到（{shown}）：固件可能不是按当前契约生成的，"
+                  "或板子复位后还没跑完 / 接触不良中途断开。", file=sys.stderr)
     print(f"日志：{out}")
     if not obs:
         print(
@@ -472,6 +486,28 @@ def cmd_capture(args) -> int:
     if not obs:
         return 1
     print(f"下一步：python -m pincontract compare --expected {args.expected} --log {out}")
+    return 0
+
+
+def cmd_sketch(args) -> int:
+    """把固件产物拼成 Arduino sketch 目录（只复制+写入一行 sketch.ino，不编译不烧录）。"""
+    try:
+        r = build_sketch(Path(args.firmware), Path(args.out), force=bool(args.force))
+    except SketchError as e:
+        print(f"[错误] {e}", file=sys.stderr)
+        return 2
+    print(f"已拼装 Arduino sketch：{r['out']}")
+    print(f"  文件：{'、'.join(r['files'])}")
+    if r["excluded"]:
+        print(f"  已排除：{'、'.join(r['excluded'])}（自带 main()，与 Arduino core 冲突）")
+    port, _ = pick_serial_port()
+    com = port or "COM3"
+    out = r["out"]
+    print("下一步：")
+    print(f"  1) Arduino IDE 打开 {out}/sketch.ino，开发板选 NodeMCU 1.0 (ESP-12E Module)，选串口后点上传")
+    print(f"  2) 或命令行：arduino-cli compile --fqbn esp8266:esp8266:nodemcu {out}")
+    print(f"               arduino-cli upload -p {com} --fqbn esp8266:esp8266:nodemcu {out}")
+    print("烧录完成后跑：python -m pincontract capture --compare --board ESP8266_NODEMCU")
     return 0
 
 
@@ -697,6 +733,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     w.add_argument("--out", default=DEFAULT_FIRMWARE_OUT)
     w.set_defaults(func=cmd_firmware)
+
+    sk = sp.add_parser("sketch", help="把固件产物拼成 Arduino sketch 目录（IDE 可直接打开上传）")
+    sk.add_argument("--firmware", default=DEFAULT_FIRMWARE_OUT,
+                    help="固件产物目录（含 board_pins.h/.c、pin_hal.h；默认 firmware/generated）")
+    sk.add_argument("--out", default="sketch", help="输出 sketch 目录（默认 ./sketch）")
+    sk.add_argument("--force", action="store_true", help="覆盖已存在的 sketch 目录")
+    sk.set_defaults(func=cmd_sketch)
 
     cp = sp.add_parser("capture", help="采集串口实测（自动选唯一 USB 串口，可 --compare 直接比对）")
     cp.add_argument("--port", help="串口，如 COM5；省略则自动选唯一的 USB 串口")

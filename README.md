@@ -18,7 +18,7 @@ AI 审查/测试草稿/Jenkins 闭环。全程以**人工签核的冻结网表**
 ```bash
 cd src/pin-contract-agent
 python -m pincontract doctor                                # 环境/基线自检：缺什么、怎么补，一条一行
-python tests/test_all.py                                   # 期望：28/28 通过
+python tests/test_all.py                                   # 期望：32/32 通过
 
 # 缺陷版：期望 ERROR 2（R1.abs_max TOUT 接 5V、R2.debug_pin GPIO15 启动脚被占），退出码 1
 python -m pincontract all --input data/samples/esp8266_defect_netlist.json --sign judge
@@ -117,7 +117,7 @@ export PYTHONPATH="$PWD"     # Windows: set PYTHONPATH=%CD%
 
 | # | 命令 | 预期结果 | 离线 |
 |---|---|---|---|
-| 1 | `python tests/test_all.py` | **28/28 通过**（本机无 gcc 时 T4 按设计跳过，其余 27 项实跑） | ✅ |
+| 1 | `python tests/test_all.py` | **32/32 通过**（本机无 gcc 时 T4 按设计跳过，其余 31 项实跑） | ✅ |
 | 2 | `python scripts/mock_selftest.py --input build_web/esp8266_fixed/firmware/board_pins.c` | `PASS 3 / FAIL 0`；加 `--inject-fault` 应变 FAIL（证明不是假绿灯） | ✅ |
 | 3 | 网页第 1 节选 `esp8266_fixed` 点「运行」，再第 2 节点「自动采集并比对」 | 修复版 0 ERROR / 知识库 42/42；串口（端口以页面枚举为准，本例 COM3）自动采集 7 行 → 3 观测 → **PASS 3/0/0/0** | ✅（有板时） |
 
@@ -138,6 +138,16 @@ python -m pincontract capture --compare --board ESP8266_NODEMCU   # 自动选唯
 多个串口时加 `--port COM5`；不加 `--compare` 则只采集并保存 `reports/serial.log`。
 期望表里的用例**全部采到即提前结束**（通常 2–3 秒，不必等满 12 秒）；有缺项时照旧读满时长，
 缺项交给 `compare` 判 `MISSING`，不会被提前结束掩盖。
+
+**换网表后要重烧固件？一条命令拼好 Arduino sketch**（自动排除带 `main()` 的 `main_selftest.c`，默认不覆盖非空目录）：
+
+```bash
+cd src/pin-contract-agent
+python -m pincontract sketch --firmware ../../build_esp_fixed/firmware --out ../../sketch --force
+```
+
+串口选择规则：只有恰好一个 USB 串口（CH340 / CP210x / FTDI / PL2303 等桥接芯片优先）才自动选口；
+多个 USB 串口时按优先级列出候选并要求 `--port`，主板 `COM1` 永不参与自动选择。
 
 **故障注入是必要证据**：把样例换成 `esp8266_defect` 应命中 **ERROR 2**
 （`U1.6/TOUT` 接 5V、`U1.13/GPIO15` 启动脚被占）。只证明能抓错不够，还要证明不乱叫。

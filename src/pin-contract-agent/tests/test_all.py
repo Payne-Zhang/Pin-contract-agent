@@ -1005,6 +1005,177 @@ def test_serial_errors_distinguish_vanished_from_busy() -> None:
     print("  T26 通过：串口报错分清没这个口 / 中途掉线 / 被占用")
 
 
+def test_serial_port_ranking_prefers_bridges_and_never_guesses() -> None:
+    """T27：串口排序把 CH340/CP210x 等桥接芯片排前；多口只给候选不替用户猜。"""
+    from types import SimpleNamespace
+
+    from pincontract.serial_capture import pick_serial_port, rank_serial_ports
+
+    def port(dev, desc, vid=None, pid=None):
+        return SimpleNamespace(device=dev, description=desc, vid=vid, pid=pid)
+
+    ports = [
+        port("COM1", "通信端口"),
+        port("COM7", "USB 串口设备", 0x1234, 0x5678),
+        port("COM3", "USB-SERIAL CH340", 0x1A86, 0x7523),
+    ]
+    ranked = rank_serial_ports(ports)
+    assert [p["device"] for p in ranked] == ["COM3", "COM7", "COM1"], ranked
+    assert ranked[0]["bridge"] == "CH340" and ranked[0]["usb"] is True
+    assert ranked[1]["usb"] is True and ranked[1]["bridge"] == ""
+    assert ranked[2]["usb"] is False
+
+    # 多个 USB 口：不自动选，候选按优先级列出并标「优先」
+    chosen, detail = pick_serial_port(ports)
+    assert chosen is None, chosen
+    assert "发现 2 个 USB 串口" in detail and "COM3" in detail and "优先" in detail, detail
+    assert detail.index("COM3") < detail.index("COM7"), detail
+    assert "COM1" not in detail, detail
+
+    # 唯一 USB 口（即使带主板 COM1）：自动选中并带上桥接芯片名
+    chosen, detail = pick_serial_port([port("COM1", "通信端口"), port("COM5", "USB-SERIAL CH340", 0x1A86, 0x7523)])
+    assert chosen == "COM5" and "CH340" in detail, (chosen, detail)
+
+    # 只有主板口：明确说未发现 USB 串口
+    chosen, detail = pick_serial_port([port("COM1", "通信端口")])
+    assert chosen is None and "未发现 USB 串口" in detail, (chosen, detail)
+    print("  T27 通过：串口按桥接芯片排序，唯一才自动选、多口只列候选")
+
+
+def test_sketch_command_assembles_without_overwrite() -> None:
+    """T28：sketch 命令只搬运固件产物 + 写 sketch.ino；排除 main_selftest.c；默认不覆盖。"""
+    from pincontract.sketch import SketchError, build_sketch
+
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        fw = base / "fw"
+        fw.mkdir()
+        for n in ("board_pins.h", "board_pins.c", "pin_hal.h", "main_selftest.c"):
+            (fw / n).write_text(f"// {n}\n", encoding="utf-8")
+        out = base / "sketch"
+
+        res = build_sketch(fw, out, glue_dir=ROOT / "firmware" / "esp8266")
+        assert sorted(res["files"]) == sorted([
+            "board_pins.h", "board_pins.c", "pin_hal.h",
+            "esp8266_hal.cpp", "main_arduino.cpp", "sketch.ino",
+        ]), res
+        assert res["excluded"] == ["main_selftest.c"], res
+        got = sorted(p.name for p in out.iterdir())
+        assert "main_selftest.c" not in got, got
+        assert "pin-contract-agent" in (out / "sketch.ino").read_text(encoding="utf-8")
+        assert (out / "board_pins.c").read_text(encoding="utf-8") == "// board_pins.c\n"
+
+        # 非空目录默认拒绝覆盖，--force 才覆盖
+        try:
+            build_sketch(fw, out, glue_dir=ROOT / "firmware" / "esp8266")
+            raise AssertionError("非空目录应拒绝覆盖")
+        except SketchError as e:
+            assert "非空" in str(e), e
+        res2 = build_sketch(fw, out, glue_dir=ROOT / "firmware" / "esp8266", force=True)
+        assert len(res2["files"]) == 6
+
+        # 固件产物不齐：报清楚缺哪个文件
+        (fw / "pin_hal.h").unlink()
+        try:
+            build_sketch(fw, base / "s2", glue_dir=ROOT / "firmware" / "esp8266")
+            raise AssertionError("缺文件应报错")
+        except SketchError as e:
+            assert "pin_hal.h" in str(e), e
+
+        # CLI 接线：成功 rc=0；目标非空 rc=2
+        (fw / "pin_hal.h").write_text("// pin_hal.h\n", encoding="utf-8")
+        r = subprocess.run(
+            [sys.executable, "-m", "pincontract", "sketch",
+             "--firmware", str(fw), "--out", str(base / "cli_sk")],
+            cwd=ROOT, capture_output=True, text=True, timeout=60,
+        )
+        assert r.returncode == 0 and (base / "cli_sk" / "sketch.ino").is_file(), (r.returncode, r.stderr)
+        r2 = subprocess.run(
+            [sys.executable, "-m", "pincontract", "sketch",
+             "--firmware", str(fw), "--out", str(base / "cli_sk")],
+            cwd=ROOT, capture_output=True, text=True, timeout=60,
+        )
+        assert r2.returncode == 2 and "--force" in r2.stderr, (r2.returncode, r2.stderr)
+    print("  T28 通过：sketch 拼装齐全、排除 main_selftest.c、默认不覆盖、缺文件报错")
+
+
+def test_mock_fault_injection_fails_any_board() -> None:
+    """T29：mock 故障注入只打第一个探针，ESP8266 这类非 STM32 探针表同样能演示红灯。"""
+    with tempfile.TemporaryDirectory() as td:
+        pins = Path(td) / "board_pins.c"
+        pins.write_text(
+            "const pin_probe_t board_pin_probes[] = {\n"
+            '  { "D1", 1, "GPIO5", "LED", "indicator", ACT_GPIO_TOGGLE, "toggle ok" },\n'
+            '  { "U1", 6, "TOUT", "ADC", "analog_in", ACT_ADC_READ, "adc in range" },\n'
+            "};\n",
+            encoding="utf-8",
+        )
+        ok = subprocess.run(
+            [sys.executable, "scripts/mock_selftest.py", "--input", str(pins)],
+            cwd=ROOT, capture_output=True, text=True, timeout=60,
+        )
+        assert ok.returncode == 0, ok.stdout + ok.stderr
+        bad = subprocess.run(
+            [sys.executable, "scripts/mock_selftest.py", "--input", str(pins), "--inject-fault"],
+            cwd=ROOT, capture_output=True, text=True, timeout=60,
+        )
+        assert bad.returncode == 1, bad.stdout + bad.stderr
+        lines = [json.loads(x) for x in bad.stdout.splitlines() if x.startswith("{")]
+        obs = [x for x in lines if "id" in x and "verdict" in x]
+        assert obs[0]["verdict"] == "FAIL" and obs[1]["verdict"] == "PASS", obs
+        assert any(x.get("event") == "fault_injected" and x.get("target") == "D1.1" for x in lines), lines
+    print("  T29 通过：故障注入对任意板型都让第一个探针 FAIL（rc=1）")
+
+
+def test_webgui_status_exposes_sample_readiness_and_reset() -> None:
+    """T30：网页状态带样例就绪标记与排序后的串口详情；reset 开关透传到采集；缺项有原因提示。"""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("pca_webgui_server", ROOT / "webgui" / "server.py")
+    srv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(srv)
+
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        (base / "esp8266_fixed" / "firmware").mkdir(parents=True)
+        (base / "esp8266_fixed" / "firmware" / "expected.json").write_text("{}", encoding="utf-8")
+        with patch.object(srv, "BUILD_ROOT", base):
+            assert srv.sample_ready("esp8266_fixed") is True
+            assert srv.sample_ready("esp8266_defect") is False
+            rows = srv.samples_status()
+            by = {r["key"]: r for r in rows}
+            assert by["esp8266_fixed"]["ready"] is True and by["esp8266_defect"]["ready"] is False
+            assert all("label" in r for r in rows)
+
+        fake_ports = [{"device": "COM3", "description": "USB-SERIAL CH340", "usb": True, "bridge": "CH340"}]
+        with patch.object(srv, "list_serial_ports", return_value=fake_ports):
+            assert srv.list_ports() == ["COM3"]
+            assert srv.port_details()[0]["bridge"] == "CH340"
+
+        # capture_and_compare：reset=False 透传；缺 1 项给出原因提示
+        (base / "reports").mkdir()
+        calls = {}
+
+        def fake_cap(port, baud, secs, stop_ids=None, reset=True):
+            calls["reset"] = reset
+            return {"raw_lines": ['{"id":"D1.1","verdict":"PASS"}'], "json_lines": [],
+                    "log_text": '{"id":"D1.1","verdict":"PASS"}\n',
+                    "observations": 1, "stopped_early": False}
+
+        def fake_cmp(sample, log_text, board):
+            return {"rc": 1, "stdout": "", "stderr": "",
+                    "rows": [{"id": "D1.1", "status": "PASS"}, {"id": "D1.2", "status": "MISSING"}],
+                    "total": 2, "bad": 1, "report": ""}
+
+        with patch.object(srv, "BUILD_ROOT", base), patch.object(srv, "REPORTS_ROOT", base / "reports"), \
+             patch.object(srv, "capture_serial", fake_cap), patch.object(srv, "run_compare", fake_cmp):
+            res = srv.capture_and_compare("esp8266_fixed", "COM3", 115200, 5, "ESP8266_NODEMCU", reset=False)
+        assert calls["reset"] is False, calls
+        assert res["missing"] == ["D1.2"], res
+        assert "缺 1 项" in res["hint"] and "D1.2" in res["hint"], res["hint"]
+    print("  T30 通过：样例就绪标记、串口详情、reset 透传与缺项原因提示")
+
+
 # ---------------------------------------------------------------- runner
 
 def main() -> int:
@@ -1037,6 +1208,10 @@ def main() -> int:
         test_doctor_is_read_only_and_flags_stale_baseline,
         test_capture_stops_early_only_when_all_expected_seen,
         test_serial_errors_distinguish_vanished_from_busy,
+        test_serial_port_ranking_prefers_bridges_and_never_guesses,
+        test_sketch_command_assembles_without_overwrite,
+        test_mock_fault_injection_fails_any_board,
+        test_webgui_status_exposes_sample_readiness_and_reset,
     ]
     failed = 0
     print(f"运行 {len(tests)} 个测试案例\n")

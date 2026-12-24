@@ -48,7 +48,7 @@ from pincontract.apihub import (  # noqa: E402
     save_config,
 )
 from pincontract.wiki import build_wiki  # noqa: E402
-from pincontract.serial_capture import capture_serial, save_log  # noqa: E402
+from pincontract.serial_capture import capture_serial, list_serial_ports, save_log  # noqa: E402
 from pincontract import autopilot  # noqa: E402
 from pincontract.filewatch import Watcher, read_state as read_watch_state  # noqa: E402
 
@@ -324,16 +324,31 @@ def trigger_check() -> dict[str, Any]:
 WATCHER = Watcher(trigger_check)
 
 
+def port_details() -> list[dict[str, Any]]:
+    """本机串口详情（已按 rank_serial_ports 排序：桥接芯片 > 其他 USB > 主板口）。"""
+    return list_serial_ports()
+
+
 def list_ports() -> list[str]:
-    """列出本机串口，供前端下拉；无 pyserial 时返回空列表。"""
-    try:
-        from serial.tools import list_ports as lp
-        return [p.device for p in lp.comports()]
-    except Exception:  # noqa: BLE001
-        return []
+    """列出本机串口端口名（已排序），供前端下拉与提示；无 pyserial 时返回空列表。"""
+    return [p["device"] for p in port_details()]
 
 
-def capture_and_compare(sample: str, port: str, baud: int, seconds: float, board: str) -> dict[str, Any]:
+def sample_ready(sample: str) -> bool:
+    """该样例是否已生成 expected.json（网页第 2 节采集/比对的前提）。"""
+    return (BUILD_ROOT / sample / "firmware" / "expected.json").is_file()
+
+
+def samples_status() -> list[dict[str, Any]]:
+    """样例清单 + 期望表就绪标记，避免用户选完样例点采集才发现没跑过流水线。"""
+    return [
+        {"key": k, "label": v["label"], "ready": sample_ready(k)}
+        for k, v in SAMPLES.items()
+    ]
+
+
+def capture_and_compare(sample: str, port: str, baud: int, seconds: float, board: str,
+                        reset: bool = True) -> dict[str, Any]:
     """自动采集串口 → 直接比对契约。观测值来自板子，期望值来自冻结契约。"""
     if sample not in SAMPLES:
         raise ValueError(f"未知样例: {sample}")
@@ -352,13 +367,23 @@ def capture_and_compare(sample: str, port: str, baud: int, seconds: float, board
         stop_ids = None
     secs = max(2.0, min(60.0, float(seconds)))
     # 期望表全部用例都采到即提前返回，少等几秒；缺项时仍读满 secs
-    cap = capture_serial(port, int(baud or 115200), secs, stop_ids=stop_ids)
+    cap = capture_serial(port, int(baud or 115200), secs, stop_ids=stop_ids, reset=bool(reset))
     if cap.get("error"):
         raise RuntimeError(cap["error"])
     REPORTS_ROOT.mkdir(parents=True, exist_ok=True)
     log_path = save_log(cap["log_text"], REPORTS_ROOT / f"{sample}_serial.log")
     # 复用现有比对：把采集到的日志当输入，不经过浏览器手工粘贴
     cmp = run_compare(sample, cap["log_text"], board or "ESP8266_NODEMCU")
+    missing = [str(r.get("id")) for r in cmp["rows"] if str(r.get("status")) == "MISSING"]
+    hint = ""
+    if missing:
+        shown = "、".join(missing[:6]) + ("…" if len(missing) > 6 else "")
+        if len(missing) >= cmp["total"] and cmp["total"] > 0:
+            hint = ("一条观测都没采到：确认板子烧的是按当前契约生成的固件、波特率 115200、"
+                    "板子已复位（或取消勾选「采集前复位」手动按 RST 再采）。")
+        else:
+            hint = (f"缺 {len(missing)} 项未采到（{shown}）：固件可能不是按当前契约生成的、"
+                    "板子复位后还没跑完，或 USB 线接触不良中途断开。")
     return {
         "port": port, "baud": baud, "seconds": secs,
         "stopped_early": bool(cap.get("stopped_early")),
@@ -368,6 +393,7 @@ def capture_and_compare(sample: str, port: str, baud: int, seconds: float, board
         "log_tail": "\n".join(cap["raw_lines"][-12:]),
         "compare": cmp,
         "rc": cmp["rc"], "bad": cmp["bad"], "total": cmp["total"], "rows": cmp["rows"],
+        "missing": missing, "hint": hint,
         "report": cmp["report"],
     }
 
@@ -664,7 +690,7 @@ def test_all_providers(timeout: float = 12.0) -> dict[str, Any]:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "PinContractWeb/0.4"
+    server_version = f"PinContractWeb/{__version__}"
 
     def log_message(self, fmt: str, *args: Any) -> None:
         print(f"[web] {self.address_string()} - {fmt % args}")
@@ -705,17 +731,18 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/status":
                 self._json({
                     "version": __version__,
-                    "samples": [{"key": k, "label": v["label"]} for k, v in SAMPLES.items()],
+                    "samples": samples_status(),
                     "review_targets": [{"key": k, "label": v["label"]} for k, v in REVIEW_TARGETS.items()],
                     "config": public_config(load_config()),
                     "ports": list_ports(),
+                    "port_details": port_details(),
                     "latest_build": latest_build(),
                     "artifacts": artifacts(),
                 })
             elif path == "/api/wiki/graph":
                 self._json(wiki_graph())
             elif path == "/api/ports":
-                self._json({"ports": list_ports()})
+                self._json({"ports": list_ports(), "details": port_details()})
             elif path == "/api/config":
                 self._json(public_config(load_config()))
             else:
@@ -746,6 +773,7 @@ class Handler(BaseHTTPRequestHandler):
                     int(body.get("baud", 115200)),
                     float(body.get("seconds", 12)),
                     str(body.get("board", "")),
+                    bool(body.get("reset", True)),
                 ))
             elif path == "/api/config":
                 cfg = load_config()

@@ -141,6 +141,7 @@
     <div><label>覆盖率闸门</label><input type="number" id="mincov" value="0.9" min="0" max="1" step="0.05" style="width:90px"></div>
     <button id="runBtn">运行</button>
   </div>
+  <div id="sampInfo" class="hint" style="margin-top:6px"></div>
   <div id="runMsg"></div>
   <div id="runResult"></div>
 </section>
@@ -153,10 +154,11 @@
     <div><label>波特率</label><input type="number" id="baud" value="115200" style="width:110px"></div>
     <div><label>采集时长(秒)</label><input type="number" id="secs" value="12" min="2" max="60" style="width:80px"></div>
     <div><label>板子标识</label><input type="text" id="board" value="ESP8266_NODEMCU" style="width:180px"></div>
+    <label title="通过 DTR/RTS 复位 ESP8266；手动按过 RST 后可取消勾选"><input type="checkbox" id="autoReset" checked> 采集前复位</label>
     <button id="portsBtn" class="ghost mini" title="重新扫描本机串口">刷新</button>
     <button id="capBtn" class="ghost">自动采集并比对</button>
   </div>
-  <p class="hint">自动采集前会先复位板子（DTR/RTS），固件上电即打印一遍自检结果；采不到时检查串口是否被占用，或用下方手动粘贴。</p>
+  <p class="hint">串口框只在本机恰好有一个 USB 串口时自动填入（主板 COM1 不参与）；插多个串口时请从下拉选或手输。自动采集前会复位板子（DTR/RTS），期望表用例采齐即提前结束；采不到时看下面的原因提示，或用下方手动粘贴。</p>
   <textarea id="log" placeholder='{"id":"U1.16","verdict":"PASS","detail":"toggle ok"}'></textarea>
   <div class="row" style="margin-top:10px">
     <button id="cmpBtn">比对粘贴的日志</button>
@@ -298,6 +300,15 @@ let lastBuild = "";
 let cfgCache = null;
 let presets = [];
 let draftProviders = [];   // 本地编辑中的端点列表（不依赖 server 顺序）
+let sampleMeta = [];       // 样例列表 + expected.json 是否就绪
+const SAMPLE_BOARD = {
+  esp8266_fixed: "ESP8266_NODEMCU",
+  esp8266_defect: "ESP8266_NODEMCU",
+  esp12f_real: "ESP12F",
+  esp12f_real_defect: "ESP12F",
+  stm32_fixed: "STM32_BOARD",
+  stm32_defect: "STM32_BOARD",
+};
 
 function msg(id, text, kind) {
   const el = $(id);
@@ -340,13 +351,20 @@ function presetOf(name) {
 async function init() {
   const s = await api("/api/status");
   $("ver").textContent = "v" + s.version + " · 本地运行，数据不出机 · 127.0.0.1";
-  $("sample").innerHTML = s.samples.map(x =>
-    '<option value="' + esc(x.key) + '">' + esc(x.label) + "</option>").join("");
+  sampleMeta = s.samples || [];
+  sampleMeta.forEach(x => {
+    const opt = document.createElement("option");
+    opt.value = x.key;
+    opt.textContent = x.label + (x.ready ? "" : "（期望表未生成）");
+    $("sample").appendChild(opt);
+  });
   $("reviewTarget").innerHTML = s.review_targets.map(x =>
     '<option value="' + esc(x.key) + '">' + esc(x.label) + "</option>").join("");
   $("gentestSample").innerHTML = '<option value="">（不附带契约）</option>' +
     s.samples.map(x => '<option value="' + esc(x.key) + '">' + esc(x.label) + "</option>").join("");
-  fillPorts(s.ports || []);
+  fillPorts(s.ports || [], false, s.port_details || []);
+  renderSampleInfo();
+  $("sample").onchange = onSampleChange;
   presets = s.config.presets || [];
   try {
     const savedSign = localStorage.getItem("pca.sign");
@@ -357,14 +375,41 @@ async function init() {
 }
 
 /* 串口是文本框 + datalist：没插板/后插板/列表里没有都能手输，刷新按钮可重新枚举。 */
-function fillPorts(ports, keepValue) {
-  $("portList").innerHTML = ports.map(p => '<option value="' + esc(p) + '"></option>').join("");
+function fillPorts(ports, keepValue, details) {
+  const list = details || (ports || []).map(p => ({
+    device: p, description: "", bridge: "", usb: !/^COM1$/i.test(p)
+  }));
+  $("portList").innerHTML = list.map(p => {
+    const sub = (p.bridge ? p.bridge + " · " : "") + (p.description || "");
+    return '<option value="' + esc(p.device) + '" label="' + esc(sub) + '"></option>';
+  }).join("");
+  const usb = list.filter(p => p.usb);
   if (!keepValue || !$("port").value.trim()) {
-    // COM1 常是主板保留口，优先选第一个非 COM1 的口（真机多在 COM3/COM5）
-    const preferred = ports.find(p => !/^COM1$/i.test(p)) || ports[0] || "";
-    $("port").value = preferred;
+    // 只认 USB 串口，且仅当唯一时自动填；COM1 是主板保留口，绝不自动填
+    $("port").value = usb.length === 1 ? usb[0].device : "";
   }
-  return ports;
+  $("port").placeholder = usb.length > 1 ? "多个串口，请选择/输入" : "COM5";
+  return list.map(p => p.device);
+}
+
+function sampleReady(key) {
+  const m = sampleMeta.find(x => x.key === key);
+  return !!(m && m.ready);
+}
+
+function renderSampleInfo() {
+  const m = sampleMeta.find(x => x.key === $("sample").value);
+  if (!m) { $("sampInfo").innerHTML = ""; return; }
+  $("sampInfo").innerHTML = "当前样例：<code>" + esc(m.label) + "</code> · 期望表：" +
+    (m.ready
+      ? "<span class='tag ok'>已就绪</span>"
+      : "<span class='tag warn'>未生成</span>（先点上方「运行」跑一次流水线，第 2 节采集/比对才有依据）");
+}
+
+function onSampleChange() {
+  const key = $("sample").value;
+  $("board").value = SAMPLE_BOARD[key] || "";
+  renderSampleInfo();
 }
 
 function renderArtifacts(rows) {
@@ -606,6 +651,15 @@ $("runBtn").onclick = async () => {
           "</td><td>" + esc(i.message) + "</td><td><code>" + esc(i.table_ref) + "</code></td></tr>").join("") +
         "</tbody></table>" : "<p class='hint'>没有错误项。</p>") +
       '<p class="hint">构建目录：<code>' + esc(d.build_dir) + "</code></p>";
+    api("/api/status").then(st => {
+      sampleMeta = st.samples || [];
+      // 更新下拉项文字（去掉「期望表未生成」后缀）
+      Array.from($("sample").options).forEach(o => {
+        const m = sampleMeta.find(x => x.key === o.value);
+        if (m) o.textContent = m.label + (m.ready ? "" : "（期望表未生成）");
+      });
+      renderSampleInfo();
+    }).catch(() => {});
   } catch (e) { msg("runMsg", e.message, "err"); }
   finally { $("runBtn").disabled = false; }
 };
@@ -633,23 +687,34 @@ $("cmpBtn").onclick = async () => {
 };
 
 $("capBtn").onclick = async () => {
+  const key = $("sample").value;
+  if (!sampleReady(key)) {
+    msg("cmpMsg", "当前样例还没有 expected.json：先在第 1 节点「运行」生成，再回来采集。", "err");
+    return;
+  }
   const btn = $("capBtn");
   btn.disabled = true;
   const secs = Number($("secs").value) || 12;
   let waited = 0;
-  const tick = setInterval(() => { waited++; msg("cmpMsg", "采集 " + secs + " 秒并比对… 已等待 " + waited + " 秒", "busy"); }, 1000);
-  msg("cmpMsg", "正在复位板子并采集串口（" + secs + " 秒）…", "busy");
+  const tick = setInterval(() => {
+    waited++;
+    msg("cmpMsg", "采集并比对中… 已等待 " + waited + " 秒（采齐期望表用例会自动提前结束）", "busy");
+  }, 1000);
+  msg("cmpMsg", $("autoReset").checked
+    ? "正在复位板子并采集串口（上限 " + secs + " 秒）…"
+    : "正在采集串口（不复位，上限 " + secs + " 秒）…", "busy");
   $("cmpResult").innerHTML = "";
   try {
     const d = await api("/api/capture", {
-      sample: $("sample").value, port: $("port").value, baud: Number($("baud").value),
-      seconds: secs, board: $("board").value
+      sample: key, port: $("port").value, baud: Number($("baud").value),
+      seconds: secs, board: $("board").value, reset: $("autoReset").checked
     }, secs * 1000 + 60000);
     $("log").value = d.log_tail;  // 把采集到的原始行回填到文本框，便于留档/手工复核
     renderCmpResult(d, "cmpMsg", "cmpResult");
     msg("cmpMsg", "采集 " + d.raw_lines + " 行（有效观测 " + d.observations + " 条" +
         (d.stopped_early ? "，已集齐全部用例提前结束" : "") + "）· " +
-        (d.bad === 0 ? "全部一致" : d.bad + " 项不一致") + " · 日志：" + d.log_path,
+        (d.bad === 0 ? "全部一致" : d.bad + " 项不一致") + " · 日志：" + d.log_path +
+        (d.hint ? "\n" + d.hint : ""),
         d.bad === 0 ? "ok" : "err");
   } catch (e) { msg("cmpMsg", e.message, "err"); }
   finally { clearInterval(tick); btn.disabled = false; }
@@ -658,9 +723,12 @@ $("capBtn").onclick = async () => {
 $("portsBtn").onclick = async () => {
   try {
     const s = await api("/api/status");
-    const ports = fillPorts(s.ports || [], true);
+    const details = s.port_details || [];
+    const ports = fillPorts(s.ports || [], true, details);
+    const usb = details.filter(p => p.usb);
     msg("cmpMsg", ports.length
-      ? "已刷新串口：" + ports.join("、") + "（也可直接手动输入端口号）"
+      ? "已刷新串口（按可用性排序）：" + ports.join("、") +
+        (usb.length === 1 ? "，已自动选中唯一 USB 串口 " + usb[0].device : "（也可手动输入端口号）")
       : "未检测到串口；插好板子后再点刷新，或手动输入端口号（如 COM5）。", ports.length ? "ok" : "err");
   } catch (e) { msg("cmpMsg", e.message, "err"); }
 };

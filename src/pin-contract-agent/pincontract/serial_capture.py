@@ -14,29 +14,87 @@ from pathlib import Path
 from typing import Any, Callable
 
 
-def pick_serial_port() -> tuple[str | None, str]:
-    """自动挑出唯一的 USB 串口。返回 (端口, 说明)；无法确定时端口为 None。
+# 常见 USB 转串口桥接芯片（VID, PID）→ 名称。
+# 只用于把更像开发板的口排在前面，多口时仍然让用户自己选，不替用户猜。
+KNOWN_BRIDGES: dict[tuple[int, int], str] = {
+    (0x1A86, 0x7523): "CH340",
+    (0x1A86, 0x55D4): "CH9102",
+    (0x10C4, 0xEA60): "CP210x",
+    (0x0403, 0x6001): "FT232",
+    (0x067B, 0x2303): "PL2303",
+}
 
-    主板自带的 COM1 等（vid 为空）不参与自动选择；桌面环境常插着调试器/多个
-    串口，此时宁可报清楚候选也不替用户猜。
+
+def _port_info(p: Any) -> dict[str, Any]:
+    """把 pyserial 的端口对象（或同字段的假对象）归一成可排序的字典。"""
+    vid = getattr(p, "vid", None)
+    pid = getattr(p, "pid", None)
+    bridge = KNOWN_BRIDGES.get((vid, pid), "") if vid is not None else ""
+    return {
+        "device": str(getattr(p, "device", "")),
+        "description": str(getattr(p, "description", "") or ""),
+        "vid": vid,
+        "pid": pid,
+        "usb": vid is not None,
+        "bridge": bridge,
+    }
+
+
+def rank_serial_ports(ports: Any) -> list[dict[str, Any]]:
+    """把串口按「可能是目标板」排序：已知桥接芯片 > 其他 USB 串口 > 主板/虚拟串口。
+
+    只排序不删减，同级保持枚举原顺序（sorted 稳定）。CLI 提示与网页下拉共用。
     """
+    infos = [_port_info(p) for p in ports]
+
+    def rank(i: dict[str, Any]) -> int:
+        if i["bridge"]:
+            return 0
+        return 1 if i["usb"] else 2
+
+    return sorted(infos, key=rank)
+
+
+def list_serial_ports() -> list[dict[str, Any]]:
+    """枚举本机串口并按 rank_serial_ports 排序；pyserial 不可用/枚举失败时返回空列表。"""
     try:
         from serial.tools import list_ports
-    except ImportError:
-        return None, "未安装 pyserial。安装：python -m pip install pyserial"
-    try:
-        ports = list(list_ports.comports())
-    except Exception as exc:  # noqa: BLE001 - 枚举失败按可操作提示返回
-        return None, f"枚举串口失败：{type(exc).__name__}: {exc}"
-    usb = [p for p in ports if getattr(p, "vid", None) is not None]
+
+        return rank_serial_ports(list(list_ports.comports()))
+    except Exception:  # noqa: BLE001 - 枚举失败按「没有可用串口」处理
+        return []
+
+
+def pick_serial_port(ports: Any = None) -> tuple[str | None, str]:
+    """自动挑出唯一的 USB 串口。返回 (端口, 说明)；无法确定时端口为 None。
+
+    主板自带的 COM1 等（vid 为空）不参与自动选择；多个 USB 串口时按
+    rank_serial_ports 排序列出候选（已知桥接芯片在前并标「优先」），
+    但不替用户猜——桌面上同时插着调试器和板子时选错口的代价更大。
+    ports 参数仅供测试注入假串口列表。
+    """
+    if ports is None:
+        try:
+            from serial.tools import list_ports
+        except ImportError:
+            return None, "未安装 pyserial。安装：python -m pip install pyserial"
+        try:
+            ports = list(list_ports.comports())
+        except Exception as exc:  # noqa: BLE001 - 枚举失败按可操作提示返回
+            return None, f"枚举串口失败：{type(exc).__name__}: {exc}"
+    ranked = rank_serial_ports(ports)
+    usb = [i for i in ranked if i["usb"]]
     if len(usb) == 1:
         p = usb[0]
-        return p.device, f"{p.device}（{p.description}）"
-    listing = "、".join(f"{p.device}（{p.description}）" for p in ports) or "无"
+        tag = f"，{p['bridge']}" if p["bridge"] else ""
+        return p["device"], f"{p['device']}（{p['description']}{tag}）"
+    listing = "、".join(f"{i['device']}（{i['description']}）" for i in ranked) or "无"
     if not usb:
         return None, f"未发现 USB 串口；当前系统串口：{listing}。请插好板子后用 --port 指定"
-    candidates = "、".join(p.device for p in usb)
-    return None, f"发现 {len(usb)} 个 USB 串口（{candidates}），请用 --port 指定其中一个"
+    cand = "、".join(
+        f"{i['device']}（{i['description']}{'·优先' if i['bridge'] else ''}）" for i in usb
+    )
+    return None, f"发现 {len(usb)} 个 USB 串口：{cand}，请用 --port 指定其中一个"
 
 
 def _default_reader(port: str, baud: int):

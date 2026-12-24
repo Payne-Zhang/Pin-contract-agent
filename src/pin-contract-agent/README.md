@@ -11,7 +11,7 @@
 ```bash
 cd src/pin-contract-agent
 python -m pincontract doctor                               # 环境/基线自检：缺什么、怎么补
-python tests/test_all.py                                   # 期望：28/28 通过
+python tests/test_all.py                                   # 期望：32/32 通过
 python -m pincontract all --input data/samples/esp8266_fixed_netlist.json --sign 你的名字
 ```
 
@@ -31,6 +31,7 @@ python -m pincontract capture --compare --board ESP8266_NODEMCU   # 多个串口
 | `python -m pincontract check [--min-coverage 0.9]` | R1 电平域 / R2 复用冲突 / R3 上拉悬空 | `build/issues.{json,md}` |
 | `python -m pincontract contract` | 引脚契约（人签核后才允许） | `pin_contract.{json,md,csv}` |
 | `python -m pincontract firmware [--frozen ...]` | 表驱动自检固件 + 期望表 | `firmware/generated/` |
+| `python -m pincontract sketch --firmware <产物> --out <目录>` | 拼装 Arduino sketch（排除 `main_selftest.c`，默认不覆盖） | `sketch/`（含 `sketch.ino`） |
 | `python -m pincontract capture --compare` | 自动选串口采集，可一键比对 | `reports/serial.log` + 报告 |
 | `python -m pincontract compare --log <log>` | 确定性比对（期望来自冻结契约） | `reports/io_test_report.md`、`junit.xml` |
 | `python -m pincontract all --input <网表> --sign <签核人>` | freeze→check→contract→firmware | 上述全部 |
@@ -51,11 +52,11 @@ AI 不得修改冻结网表、知识库、`expected.json`、`tests/test_all.py`�
 
 ## 目录
 
-- `pincontract/` 核心模块（`doctor`、`cli`、`extract`、`rules`、`contract`、`firmware`、`compare`、`serial_capture` 及 AI 工作流）
+- `pincontract/` 核心模块（`doctor`、`cli`、`extract`、`rules`、`contract`、`firmware`、`sketch`、`compare`、`serial_capture` 及 AI 工作流）
 - `webgui/` 本地网页 GUI（`python webgui/server.py` → <http://127.0.0.1:8765>）
 - `data/` 器件知识库、MCU 复用表与示例网表（`samples/`）
 - `firmware/` 生成的自检固件与 mock HAL；`jenkins/` 赛事版 Jenkinsfile
-- `tests/test_all.py` 可运行回归（28 项，零硬件零外网）
+- `tests/test_all.py` 可运行回归（32 项，零硬件零外网）
 - `agent/` AI Agent 赛道技能说明与 manifest；`scripts/` 生成、烧录、采集脚本
 
 ## 文档入口
