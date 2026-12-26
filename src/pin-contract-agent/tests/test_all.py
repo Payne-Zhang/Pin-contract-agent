@@ -1308,6 +1308,38 @@ def test_capture_progress_and_webgui_doctor() -> None:
     print("  T33 通过：网页环境自检只读、可跳过 Jenkins，输出分级与结论")
 
 
+def test_webgui_capture_returns_full_log_and_ux_hooks() -> None:
+    """T34：网页采集回填完整日志（有上限），页面具备导航/串口说明/筛选/复制入口。"""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("pca_webgui_server3", ROOT / "webgui" / "server.py")
+    srv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(srv)
+
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        (base / "esp8266_fixed" / "firmware").mkdir(parents=True)
+        (base / "esp8266_fixed" / "firmware" / "expected.json").write_text("{}", encoding="utf-8")
+        (base / "reports").mkdir()
+        many = [f"line-{i}" for i in range(1, 26)]
+        cap = {"raw_lines": many, "json_lines": [], "log_text": "\n".join(many) + "\n",
+               "observations": 0, "stopped_early": False}
+        cmp_res = {"rc": 0, "stdout": "", "stderr": "", "rows": [], "total": 0, "bad": 0, "report": ""}
+        with patch.object(srv, "BUILD_ROOT", base), patch.object(srv, "REPORTS_ROOT", base / "reports"), \
+             patch.object(srv, "capture_serial", return_value=cap), \
+             patch.object(srv, "run_compare", return_value=cmp_res):
+            res = srv.capture_and_compare("esp8266_fixed", "COM3", 115200, 5, "ESP8266_NODEMCU")
+        assert res["log_full"].splitlines() == many, res["log_full"]
+        assert len(res["log_tail"].splitlines()) == 12, res["log_tail"]
+        assert res["log_full"] != res["log_tail"]
+
+    html = (ROOT / "webgui" / "index.html").read_text(encoding="utf-8")
+    for hook in ('class="quicknav"', 'id="portMeta"', 'id="onlyBad"',
+                 'id="copyCmpBtn"', 'id="aiCopyBtn"', 'd.log_full'):
+        assert hook in html, f"页面缺少交互入口：{hook}"
+    print("  T34 通过：网页采集回填完整日志，导航/串口说明/异常筛选/复制入口齐备")
+
+
 # ---------------------------------------------------------------- runner
 
 def main() -> int:
@@ -1346,6 +1378,7 @@ def main() -> int:
         test_webgui_status_exposes_sample_readiness_and_reset,
         test_doctor_finds_project_base_and_prefers_bridge,
         test_capture_progress_and_webgui_doctor,
+        test_webgui_capture_returns_full_log_and_ux_hooks,
     ]
     failed = 0
     print(f"运行 {len(tests)} 个测试案例\n")

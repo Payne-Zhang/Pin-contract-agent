@@ -17,6 +17,7 @@
     --warn: #d97706;
   }
   * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
   body {
     margin: 0; background: var(--bg); color: var(--text);
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
@@ -27,7 +28,19 @@
   header p { margin: 4px 0 0; color: #9ca3af; font-size: 12px; }
   header a { color: #93c5fd; font-size: 12px; text-decoration: none; border-bottom: 1px dotted; }
   header a:hover { color: #fff; }
+  .quicknav {
+    position: sticky; top: 0; z-index: 20; display: flex; flex-wrap: wrap; gap: 6px;
+    align-items: center; padding: 8px 28px; background: rgba(255,255,255,.94);
+    border-bottom: 1px solid var(--border); backdrop-filter: blur(6px);
+  }
+  .quicknav a {
+    padding: 4px 10px; border-radius: 6px; font-size: 12px; color: var(--text);
+    text-decoration: none; border: 1px solid transparent;
+  }
+  .quicknav a:hover { background: #eef2ff; color: var(--accent); border-color: #dbeafe; }
+  .quicknav .qn-hint { margin-left: auto; font-size: 11px; color: var(--muted); }
   main { max-width: 1320px; margin: 24px auto; padding: 0 20px 60px; }
+  section.card { scroll-margin-top: 56px; }
   .card {
     background: var(--card); border: 1px solid var(--border); border-radius: 10px;
     padding: 20px 22px; margin-bottom: 20px; box-shadow: 0 1px 2px rgba(16,24,40,.04);
@@ -53,7 +66,13 @@
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 16px 0; }
   .stat { background: #f9fafb; border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
   .stat b { display: block; font-size: 22px; }
+  .stat.good b { color: var(--ok); }
+  .stat.bad b { color: var(--err); }
   .stat span { color: var(--muted); font-size: 12px; }
+  .port-meta { font-size: 11px; color: var(--muted); align-self: center; padding-bottom: 7px; }
+  .port-meta.ok { color: var(--ok); }
+  .port-meta.warn { color: var(--warn); }
+  .port-meta.err { color: var(--err); }
   table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 12px; }
   th, td { text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--border); vertical-align: top; }
   th { background: #f9fafb; color: var(--muted); font-weight: 600; }
@@ -130,6 +149,14 @@
   <h1>Pin Contract Agent · 本地控制台　<a href="/help" target="_blank" rel="noopener">使用教程 ↗</a></h1>
   <p id="ver">加载中…</p>
 </header>
+<nav class="quicknav" aria-label="快捷导航">
+  <a href="#s1">1 流水线</a>
+  <a href="#s2">2 实测采集</a>
+  <a href="#s3">3 模型配置</a>
+  <a href="#s4">4 AI 工作流</a>
+  <a href="#s5">5 自愈与监控</a>
+  <span class="qn-hint">全部本地运行 · 数据不出机</span>
+</nav>
 <main>
 
 <section class="card" id="s1">
@@ -152,6 +179,7 @@
   <p class="sub">固件从串口打印 JSON 行，与契约逐脚比对，缺失项按失败处理。既能自动采集，也能手动粘贴。</p>
   <div class="row">
     <div><label>串口</label><input type="text" id="port" list="portList" placeholder="COM5" style="width:140px"><datalist id="portList"></datalist></div>
+    <span id="portMeta" class="port-meta"></span>
     <div><label>波特率</label><input type="number" id="baud" value="115200" style="width:110px"></div>
     <div><label>采集时长(秒)</label><input type="number" id="secs" value="12" min="2" max="60" style="width:80px"></div>
     <div><label>板子标识</label><input type="text" id="board" value="ESP8266_NODEMCU" style="width:180px"></div>
@@ -159,13 +187,18 @@
     <button id="portsBtn" class="ghost mini" title="重新扫描本机串口">刷新</button>
     <button id="capBtn" class="ghost">自动采集并比对</button>
   </div>
-  <p class="hint">串口框只在本机恰好有一个 USB 串口时自动填入（主板 COM1 不参与）；插多个串口时请从下拉选或手输。自动采集前会复位板子（DTR/RTS），期望表用例采齐即提前结束；采不到时看下面的原因提示，或用下方手动粘贴。</p>
+  <p class="hint">串口框只在本机恰好有一个 USB 串口时自动填入（主板 COM1 不参与）；选中后右侧会显示桥接芯片与设备描述，便于确认是不是目标板。插多个串口时请从下拉选或手输。自动采集前会复位板子（DTR/RTS），期望表用例采齐即提前结束；采不到时看下面的原因提示，或用下方手动粘贴。</p>
   <textarea id="log" placeholder='{"id":"U1.16","verdict":"PASS","detail":"toggle ok"}'></textarea>
   <div class="row" style="margin-top:10px">
     <button id="cmpBtn">比对粘贴的日志</button>
     <span class="hint">手动比对使用第 1 节同一样例生成的契约。</span>
   </div>
   <div id="cmpMsg"></div>
+  <div class="row" id="cmpTools" style="margin-top:10px;display:none">
+    <label title="只显示 FAIL / MISSING / EXTRA 的引脚"><input type="checkbox" id="onlyBad"> 只看不一致</label>
+    <button id="copyCmpBtn" class="ghost mini">复制比对结果</button>
+    <span class="hint" id="cmpCopyMsg" style="margin:0"></span>
+  </div>
   <div id="cmpResult"></div>
 </section>
 
@@ -259,6 +292,7 @@
 
   <div id="aiMsg"></div>
   <div id="aiMeta" class="hint"></div>
+  <div class="row" style="margin-top:8px"><button id="aiCopyBtn" class="ghost mini" disabled>复制输出</button></div>
   <pre id="aiOut"></pre>
   <p class="hint">最近产物（避免把旧草稿当新结果）：<span id="aiArtifacts">加载中…</span></p>
 </section>
@@ -302,6 +336,8 @@ let cfgCache = null;
 let presets = [];
 let draftProviders = [];   // 本地编辑中的端点列表（不依赖 server 顺序）
 let sampleMeta = [];       // 样例列表 + expected.json 是否就绪
+let currentPortDetails = []; // 最近一次扫描到的串口详情
+let lastCmp = null;        // 最近一次比对结果，供筛选/复制复用
 const SAMPLE_BOARD = {
   esp8266_fixed: "ESP8266_NODEMCU",
   esp8266_defect: "ESP8266_NODEMCU",
@@ -321,7 +357,7 @@ function esc(s) {
     {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]
   ));
 }
-async function api(path, body, timeoutMs) {
+async function api(path, body, timeoutMs = 30000) {
   const opt = body ? {
     method: "POST", headers: {"Content-Type": "application/json"},
     body: JSON.stringify(body)
@@ -342,6 +378,23 @@ async function api(path, body, timeoutMs) {
     throw e;
   } finally {
     if (timer) clearTimeout(timer);
+  }
+}
+async function copyText(text) {
+  if (!text) return false;
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (_) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.cssText = "position:fixed;left:-9999px;top:0";
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch (_) {}
+    ta.remove();
+    return ok;
   }
 }
 function presetOf(name) {
@@ -390,8 +443,33 @@ function fillPorts(ports, keepValue, details) {
     $("port").value = usb.length === 1 ? usb[0].device : "";
   }
   $("port").placeholder = usb.length > 1 ? "多个串口，请选择/输入" : "COM5";
+  currentPortDetails = list;
+  updatePortMeta(list);
   return list.map(p => p.device);
 }
+
+/* 串口旁实时说明当前选中的是什么口，避免选错 COM 号白跑一次采集 */
+function updatePortMeta(list = currentPortDetails) {
+  const el = $("portMeta");
+  if (!el) return;
+  const val = $("port").value.trim().toUpperCase();
+  const hit = list.find(p => String(p.device).toUpperCase() === val);
+  const usb = list.filter(p => p.usb);
+  if (!val) {
+    el.className = "port-meta " + (usb.length === 1 ? "ok" : "warn");
+    el.textContent = usb.length === 1
+      ? "已自动选中唯一 USB 串口：" + usb[0].device
+      : (list.length ? "请选择或输入串口（" + list.length + " 个候选）" : "未扫描到串口，可手输");
+  } else if (hit) {
+    const sub = [hit.bridge, hit.description].filter(Boolean).join(" · ");
+    el.className = "port-meta " + (hit.usb ? "ok" : "warn");
+    el.textContent = hit.usb ? (sub || "USB 串口") : (sub || "非 USB 串口");
+  } else {
+    el.className = "port-meta warn";
+    el.textContent = "手输端口（不在本次扫描列表，可继续采集）";
+  }
+}
+$("port").addEventListener("input", () => updatePortMeta());
 
 function sampleReady(key) {
   const m = sampleMeta.find(x => x.key === key);
@@ -626,22 +704,23 @@ $("testLlm").onclick = async () => {
 };
 
 /* ---------------------------------------------------------------- 流水线与比对 */
+function renderDoctor(d) {
+  const cls = lvl => lvl === "OK" ? "ok" : (lvl === "MISS" ? "err" : "warn");
+  const rows = (d.checks || []).map(c =>
+    "<div style='margin:3px 0'><span class='tag " + cls(c.level) + "'>" + esc(c.level) +
+    "</span> <b>" + esc(c.name) + "</b>：" + esc(c.detail) +
+    (c.hint ? "<br><span class='hint'>→ " + esc(c.hint) + "</span>" : "") + "</div>"
+  ).join("");
+  const verdict = String(d.rendered || "").trim().split("\n").pop() || "";
+  $("doctorResult").innerHTML = "<div style='margin-top:8px'>" + rows + "</div>" +
+    (verdict ? "<div class='hint' style='margin-top:6px'>" + esc(verdict) + "</div>" : "");
+}
 $("doctorBtn").onclick = async () => {
   const btn = $("doctorBtn");
   btn.disabled = true;
   msg("doctorResult", "正在只读自检（Python / 知识库 / 串口 / 真值基线 / 模型配置 / Jenkins）…", "busy");
-  try {
-    const d = await api("/api/doctor");
-    const cls = lvl => lvl === "OK" ? "ok" : (lvl === "MISS" ? "err" : "warn");
-    const rows = (d.checks || []).map(c =>
-      "<div style='margin:3px 0'><span class='tag " + cls(c.level) + "'>" + esc(c.level) +
-      "</span> <b>" + esc(c.name) + "</b>：" + esc(c.detail) +
-      (c.hint ? "<br><span class='hint'>→ " + esc(c.hint) + "</span>" : "") + "</div>"
-    ).join("");
-    const verdict = String(d.rendered || "").trim().split("\n").pop() || "";
-    $("doctorResult").innerHTML = "<div style='margin-top:8px'>" + rows + "</div>" +
-      (verdict ? "<div class='hint' style='margin-top:6px'>" + esc(verdict) + "</div>" : "");
-  } catch (e) { msg("doctorResult", e.message, "err"); }
+  try { renderDoctor(await api("/api/doctor")); }
+  catch (e) { msg("doctorResult", e.message, "err"); }
   finally { btn.disabled = false; }
 };
 
@@ -680,40 +759,81 @@ $("runBtn").onclick = async () => {
       });
       renderSampleInfo();
     }).catch(() => {});
+    // 跑完流水线会生成/更新期望表：若用户已展开过自检结果，静默同步，避免留着过期的 MISS 提示
+    if ($("doctorResult").textContent.trim()) api("/api/doctor?jenkins=0").then(renderDoctor).catch(() => {});
   } catch (e) { msg("runMsg", e.message, "err"); }
   finally { $("runBtn").disabled = false; }
 };
 
-function renderCmpResult(d, msgId, resultId) {
-  msg(msgId, "结论：" + (d.bad === 0 ? "全部一致" : d.bad + " 项不一致") + "（退出码 " + d.rc + "）", d.bad === 0 ? "ok" : "err");
-  $(resultId).innerHTML =
-    '<div class="grid"><div class="stat"><b>' + d.total + '</b><span>总项</span></div>' +
-    '<div class="stat"><b>' + d.bad + '</b><span>不一致</span></div></div>' +
-    (d.rows && d.rows.length ? '<table><thead><tr><th>引脚</th><th>网络</th><th>期望</th><th>实测</th><th>状态</th></tr></thead><tbody>' +
-      d.rows.map(r => "<tr><td>" + esc(r.id) + "</td><td>" + esc(r.net || "") + "</td><td>" + esc(r.expected) +
+function cmpBodyHtml(d, onlyBad) {
+  const rows = d.rows || [];
+  const shown = onlyBad ? rows.filter(r => r.status !== "PASS") : rows;
+  return (shown.length
+    ? '<table><thead><tr><th>引脚</th><th>网络</th><th>期望</th><th>实测</th><th>状态</th></tr></thead><tbody>' +
+      shown.map(r => "<tr><td>" + esc(r.id) + "</td><td>" + esc(r.net || "") + "</td><td>" + esc(r.expected) +
         "</td><td>" + esc(r.observed) + "</td><td><span class='tag " +
         (r.status === "PASS" ? "ok" : "err") + "'>" + esc(r.status) + "</span></td></tr>").join("") +
-      "</tbody></table>" : "<p class='hint'>没有可展示的比对行。</p>") +
+      "</tbody></table>"
+    : "<p class='hint'>" + (onlyBad ? "没有不一致项。" : "没有可展示的比对行。") + "</p>") +
     (d.report ? '<p class="hint">报告：<code>' + esc(d.report) + "</code></p>" : "");
 }
+function renderCmpResult(d, msgId, resultId) {
+  lastCmp = d;
+  msg(msgId, "结论：" + (d.bad === 0 ? "全部一致" : d.bad + " 项不一致") + "（退出码 " + d.rc + "）", d.bad === 0 ? "ok" : "err");
+  $("cmpTools").style.display = "flex";
+  $("cmpCopyMsg").textContent = "";
+  const cls = (Number(d.bad) || 0) ? "bad" : "good";
+  $(resultId).innerHTML =
+    '<div class="grid"><div class="stat ' + cls + '"><b>' + d.total + '</b><span>总项</span></div>' +
+    '<div class="stat ' + cls + '"><b>' + d.bad + '</b><span>不一致</span></div></div>' +
+    cmpBodyHtml(d, $("onlyBad").checked);
+}
+
+$("onlyBad").onchange = () => { if (lastCmp) $("cmpResult").innerHTML = cmpBodyHtml(lastCmp, $("onlyBad").checked); };
+$("copyCmpBtn").onclick = async () => {
+  const d = lastCmp;
+  if (!d) return;
+  const bad = (d.rows || []).filter(r => r.status !== "PASS");
+  const lines = [
+    "结论：" + (d.bad === 0 ? "全部一致" : d.bad + " 项不一致") + "（退出码 " + d.rc + "）",
+    "总项 " + d.total + " · 不一致 " + d.bad,
+    ...bad.map(r => "  " + r.id + " " + r.status + " " + (r.net || "") + " 期望 " + r.expected + " 实测 " + r.observed),
+    d.report ? "报告：" + d.report : "",
+  ].filter(Boolean);
+  const ok = await copyText(lines.join("\n"));
+  msg("cmpCopyMsg", ok ? "已复制到剪贴板" : "复制失败，请手动选中结果文本", ok ? "ok" : "err");
+};
 
 $("cmpBtn").onclick = async () => {
+  if (!$("log").value.trim()) {
+    msg("cmpMsg", "请先粘贴串口日志，或点「自动采集并比对」。", "err");
+    return;
+  }
+  const capBtn = $("capBtn"), cmpBtn = $("cmpBtn");
+  capBtn.disabled = cmpBtn.disabled = true;
   msg("cmpMsg", "比对中…", "busy");
   $("cmpResult").innerHTML = "";
   try {
     const d = await api("/api/compare", {sample: $("sample").value, log: $("log").value, board: $("board").value});
     renderCmpResult(d, "cmpMsg", "cmpResult");
   } catch (e) { msg("cmpMsg", e.message, "err"); }
+  finally { capBtn.disabled = cmpBtn.disabled = false; }
 };
 
 $("capBtn").onclick = async () => {
   const key = $("sample").value;
+  const port = $("port").value.trim();
   if (!sampleReady(key)) {
     msg("cmpMsg", "当前样例还没有 expected.json：先在第 1 节点「运行」生成，再回来采集。", "err");
     return;
   }
-  const btn = $("capBtn");
-  btn.disabled = true;
+  if (!port) {
+    msg("cmpMsg", "请先填写串口（点「刷新」扫描，或手输如 COM3）。", "err");
+    $("port").focus();
+    return;
+  }
+  const btn = $("capBtn"), cmpBtn = $("cmpBtn"), portsBtn = $("portsBtn");
+  btn.disabled = cmpBtn.disabled = portsBtn.disabled = true;
   const secs = Number($("secs").value) || 12;
   let waited = 0;
   const tick = setInterval(() => {
@@ -726,10 +846,10 @@ $("capBtn").onclick = async () => {
   $("cmpResult").innerHTML = "";
   try {
     const d = await api("/api/capture", {
-      sample: key, port: $("port").value, baud: Number($("baud").value),
+      sample: key, port: port, baud: Number($("baud").value),
       seconds: secs, board: $("board").value, reset: $("autoReset").checked
     }, secs * 1000 + 60000);
-    $("log").value = d.log_tail;  // 把采集到的原始行回填到文本框，便于留档/手工复核
+    $("log").value = d.log_full || d.log_tail || "";  // 完整日志回填，便于留档/手工复核
     renderCmpResult(d, "cmpMsg", "cmpResult");
     msg("cmpMsg", "采集 " + d.raw_lines + " 行（有效观测 " + d.observations + " 条" +
         (d.stopped_early ? "，已集齐全部用例提前结束" : "") + "）· " +
@@ -737,7 +857,7 @@ $("capBtn").onclick = async () => {
         (d.hint ? "\n" + d.hint : ""),
         d.bad === 0 ? "ok" : "err");
   } catch (e) { msg("cmpMsg", e.message, "err"); }
-  finally { clearInterval(tick); btn.disabled = false; }
+  finally { clearInterval(tick); btn.disabled = cmpBtn.disabled = portsBtn.disabled = false; }
 };
 
 $("portsBtn").onclick = async () => {
@@ -765,6 +885,7 @@ function aiStart(text) {
   }
   aiBusy = true;
   AI_BTN_IDS.forEach(id => { $(id).disabled = true; });
+  $("aiCopyBtn").disabled = true;
   const t0 = Date.now();
   aiTimer = setInterval(() => {
     msg("aiMsg", text + "　已等待 " + Math.floor((Date.now() - t0) / 1000) + " 秒…", "busy");
@@ -792,7 +913,14 @@ function aiOk(meta, body) {
   msg("aiMsg", "完成", "ok");
   $("aiMeta").textContent = meta;
   $("aiOut").textContent = body;
+  $("aiCopyBtn").disabled = false;
 }
+$("aiCopyBtn").onclick = async () => {
+  const btn = $("aiCopyBtn");
+  const ok = await copyText($("aiOut").textContent);
+  btn.textContent = ok ? "已复制 ✓" : "复制失败";
+  setTimeout(() => { btn.textContent = "复制输出"; }, 1600);
+};
 
 $("wikiBtn").onclick = async () => {
   if (!aiStart("扫描源码树中…")) return;

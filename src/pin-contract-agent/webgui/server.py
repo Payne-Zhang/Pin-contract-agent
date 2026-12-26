@@ -398,6 +398,8 @@ def capture_and_compare(sample: str, port: str, baud: int, seconds: float, board
         "observations": cap["observations"],
         "log_path": _rel(log_path),
         "log_tail": "\n".join(cap["raw_lines"][-12:]),
+        # 完整日志回填到网页文本框，便于留档/手工复核；极端噪声下限制行数防页面卡死
+        "log_full": "\n".join(cap["raw_lines"][-200:]),
         "compare": cmp,
         "rc": cmp["rc"], "bad": cmp["bad"], "total": cmp["total"], "rows": cmp["rows"],
         "missing": missing, "hint": hint,
