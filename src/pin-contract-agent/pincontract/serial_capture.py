@@ -65,12 +65,14 @@ def list_serial_ports() -> list[dict[str, Any]]:
         return []
 
 
-def pick_serial_port(ports: Any = None) -> tuple[str | None, str]:
+def pick_serial_port(ports: Any = None, prefer_bridge: str | None = None) -> tuple[str | None, str]:
     """自动挑出唯一的 USB 串口。返回 (端口, 说明)；无法确定时端口为 None。
 
     主板自带的 COM1 等（vid 为空）不参与自动选择；多个 USB 串口时按
     rank_serial_ports 排序列出候选（已知桥接芯片在前并标「优先」），
     但不替用户猜——桌面上同时插着调试器和板子时选错口的代价更大。
+    给定 prefer_bridge（如 CH340）时，只在该桥接芯片恰好对应一个 USB 口时
+    自动选中；0 个或多个仍返回可操作提示，不会猜。
     ports 参数仅供测试注入假串口列表。
     """
     if ports is None:
@@ -84,17 +86,30 @@ def pick_serial_port(ports: Any = None) -> tuple[str | None, str]:
             return None, f"枚举串口失败：{type(exc).__name__}: {exc}"
     ranked = rank_serial_ports(ports)
     usb = [i for i in ranked if i["usb"]]
+    listing = "、".join(f"{i['device']}（{i['description']}）" for i in ranked) or "无"
+    want = (prefer_bridge or "").strip().lower()
+    if want:
+        matched = [i for i in usb if want in (i["bridge"] or "").lower()]
+        if len(matched) == 1:
+            p = matched[0]
+            return p["device"], f"{p['device']}（{p['description']}，按 {p['bridge']} 筛选）"
+        cand = "、".join(f"{i['device']}（{i['description']}）" for i in usb) or "无"
+        if not matched:
+            return None, f"未发现 {prefer_bridge} 串口；当前 USB 串口：{cand}，请用 --port 指定"
+        return None, f"发现 {len(matched)} 个 {prefer_bridge} 串口：{cand}，请用 --port 指定其中一个"
     if len(usb) == 1:
         p = usb[0]
         tag = f"，{p['bridge']}" if p["bridge"] else ""
         return p["device"], f"{p['device']}（{p['description']}{tag}）"
-    listing = "、".join(f"{i['device']}（{i['description']}）" for i in ranked) or "无"
     if not usb:
         return None, f"未发现 USB 串口；当前系统串口：{listing}。请插好板子后用 --port 指定"
     cand = "、".join(
         f"{i['device']}（{i['description']}{'·优先' if i['bridge'] else ''}）" for i in usb
     )
-    return None, f"发现 {len(usb)} 个 USB 串口：{cand}，请用 --port 指定其中一个"
+    return None, (
+        f"发现 {len(usb)} 个 USB 串口：{cand}，请用 --port 指定其中一个"
+        "（知道桥接芯片也可加 --prefer CH340 之类自动消歧）"
+    )
 
 
 def _default_reader(port: str, baud: int):
@@ -154,11 +169,15 @@ def capture_serial(
     stop_ids: set[str] | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
     now_fn: Callable[[], float] = time.monotonic,
+    progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """采集串口，返回原始行、有效 JSON 行与合并后的日志文本。
 
     stop_ids: 期望表里的用例 id 集合。给了就边读边对：全部采到即提前结束，
     不用干等满 --seconds（缺项时仍会读满时长，MISSING 不会被悄悄漏掉）。
+
+    progress: 可选进度回调，约每秒一次并在采齐结束时再报一次，字段为
+      elapsed / lines / observations / seen / wanted。回调异常不影响采集。
 
     返回字段：
       raw_lines   - 所有非空文本行（含 boot/done 等事件行）
@@ -172,10 +191,29 @@ def capture_serial(
     wanted = {str(x) for x in stop_ids} if stop_ids else set()
     seen: set[str] = set()
     raw_lines: list[str] = []
-    deadline = now_fn() + seconds
+    started = now_fn()
+    deadline = started + seconds
     truncated = False
     stopped_early = False
     opened_ok = False
+    json_count = 0
+    parse_json = bool(wanted) or (progress is not None)
+    last_progress = started
+
+    def report(at: float | None = None) -> None:
+        if progress is None:
+            return
+        try:
+            progress({
+                "elapsed": round((at if at is not None else now_fn()) - started, 2),
+                "lines": len(raw_lines),
+                "observations": json_count,
+                "seen": len(seen),
+                "wanted": len(wanted),
+            })
+        except Exception:  # noqa: BLE001 - 进度显示不该中断采集
+            pass
+
     try:
         ser = factory(port, baud)
         # 支持上下文管理器（pyserial）与普通对象（测试假串口）
@@ -189,20 +227,28 @@ def capture_serial(
                 chunk = opened.readline()
                 if not chunk:
                     sleep_fn(0.02)
-                    continue
-                line = chunk.decode("utf-8", "replace").strip() if isinstance(chunk, bytes) else str(chunk).strip()
-                if line:
-                    raw_lines.append(line)
-                    if wanted and line.startswith("{"):
-                        try:
-                            obj = json.loads(line)
-                        except json.JSONDecodeError:
-                            obj = None
-                        if _is_observation(obj) and str(obj.get("id")) in wanted:
-                            seen.add(str(obj["id"]))
-                            if seen >= wanted:
-                                stopped_early = True
-                                break
+                else:
+                    line = chunk.decode("utf-8", "replace").strip() if isinstance(chunk, bytes) else str(chunk).strip()
+                    if line:
+                        raw_lines.append(line)
+                        if line.startswith("{") and parse_json:
+                            try:
+                                obj = json.loads(line)
+                            except json.JSONDecodeError:
+                                obj = None
+                            if _is_observation(obj):
+                                json_count += 1
+                                if wanted and str(obj.get("id")) in wanted:
+                                    seen.add(str(obj["id"]))
+                                    if seen >= wanted:
+                                        stopped_early = True
+                                        report()
+                                        break
+                if progress is not None:
+                    now = now_fn()
+                    if now - last_progress >= 1.0:
+                        report(now)
+                        last_progress = now
         finally:
             if cm is not None:
                 cm.__exit__(None, None, None)
@@ -228,7 +274,7 @@ def capture_serial(
             "raw_lines": raw_lines,
             "json_lines": [],
             "log_text": "",
-            "observations": 0,
+            "observations": json_count,
             "truncated": truncated,
             "stopped_early": stopped_early,
         }

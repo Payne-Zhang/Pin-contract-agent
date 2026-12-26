@@ -50,6 +50,7 @@ from pincontract.apihub import (  # noqa: E402
 from pincontract.wiki import build_wiki  # noqa: E402
 from pincontract.serial_capture import capture_serial, list_serial_ports, save_log  # noqa: E402
 from pincontract import autopilot  # noqa: E402
+from pincontract.doctor import DEFAULT_JENKINS, render_doctor, run_doctor  # noqa: E402
 from pincontract.filewatch import Watcher, read_state as read_watch_state  # noqa: E402
 
 SAMPLES: dict[str, dict[str, str]] = {
@@ -319,6 +320,12 @@ def trigger_check() -> dict[str, Any]:
     return {"ok": pipe["issues"]["errors"] == 0 and cmp["bad"] == 0,
             "total": cmp["total"], "bad": cmp["bad"], "rc": cmp["rc"],
             "errors": pipe["issues"]["errors"]}
+
+
+def doctor_status(want_jenkins: bool = True) -> dict[str, Any]:
+    """只读环境体检；want_jenkins=False 可跳过 Jenkins 探针快速出结果。"""
+    result = run_doctor(ROOT, jenkins_url=(DEFAULT_JENKINS if want_jenkins else None))
+    return {**result, "rendered": render_doctor(result)}
 
 
 WATCHER = Watcher(trigger_check)
@@ -739,6 +746,9 @@ class Handler(BaseHTTPRequestHandler):
                     "latest_build": latest_build(),
                     "artifacts": artifacts(),
                 })
+            elif path == "/api/doctor":
+                q = urlparse(self.path).query
+                self._json(doctor_status(want_jenkins="jenkins=0" not in q))
             elif path == "/api/wiki/graph":
                 self._json(wiki_graph())
             elif path == "/api/ports":

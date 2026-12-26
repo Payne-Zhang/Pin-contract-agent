@@ -25,6 +25,34 @@ OK, WARN, MISS = "OK", "WARN", "MISS"
 DEFAULT_JENKINS = "http://127.0.0.1:8080"
 
 
+def find_project_base(start: Path | None = None) -> Path:
+    """从 start（默认 cwd）定位带器件知识库的项目根，找不到则返回 start。
+
+    先向上找（在源码目录或其子目录运行），再向上逐级向下探一层常见源码布局
+    （在仓库根或上层工作区运行），不必先 cd 到特定目录。
+    """
+    cur = Path(start) if start is not None else Path.cwd()
+    try:
+        probe = cur.resolve()
+        chain = (probe, *probe.parents)
+
+        def has_kb(d: Path) -> bool:
+            return ((d / "data" / "device_library.json").is_file()
+                    and (d / "data" / "mcu_af_table.json").is_file())
+
+        for cand in chain:
+            if has_kb(cand):
+                return cand
+        for cand in chain:
+            for rel in ("src/pin-contract-agent", "pin-contract-agent"):
+                sub = cand / rel
+                if has_kb(sub):
+                    return sub
+    except OSError:
+        pass
+    return cur
+
+
 def _item(level: str, name: str, detail: str, hint: str = "") -> dict[str, str]:
     return {"level": level, "name": name, "detail": detail, "hint": hint}
 
@@ -93,7 +121,7 @@ def _check_serial(has_pyserial: bool) -> dict[str, str]:
     port, detail = pick_serial_port()
     if port:
         return _item(OK, "串口", f"{detail}，capture 可自动选口")
-    return _item(WARN, "串口", detail, "插好板子；多个串口时运行时加 --port COMx")
+    return _item(WARN, "串口", detail, "插好板子；多个串口时运行时加 --port COMx 或 --prefer CH340")
 
 
 def _load_frozen(base: Path) -> tuple[FrozenNetlist | None, dict[str, str]]:
@@ -231,7 +259,7 @@ def run_doctor(
     check_serial: bool = True,
 ) -> dict[str, Any]:
     """按当前目录（或指定 base）做只读体检，返回结构化结果。"""
-    base = Path(base) if base is not None else Path.cwd()
+    base = find_project_base(base)
     checks: list[dict[str, str]] = [_check_python(), _check_kb(base)]
     ps_item, has_ps = _check_pyserial()
     checks.append(ps_item)

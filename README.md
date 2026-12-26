@@ -131,13 +131,14 @@ export PYTHONPATH="$PWD"     # Windows: set PYTHONPATH=%CD%
 
 ```bash
 cd src/pin-contract-agent
-python -m pincontract capture --compare --board ESP8266_NODEMCU   # 自动选唯一 USB 串口
+python -m pincontract capture --compare --board ESP8266_NODEMCU   # 自动选唯一 USB 串口，实时打印进度
 # 期望：采集 7 行 → 3 观测 → PASS 3 / FAIL 0 / MISSING 0 / EXTRA 0，退出码 0
 ```
 
-多个串口时加 `--port COM5`；不加 `--compare` 则只采集并保存 `reports/serial.log`。
-期望表里的用例**全部采到即提前结束**（通常 2–3 秒，不必等满 12 秒）；有缺项时照旧读满时长，
+多个串口时加 `--port COM5`，或按桥接芯片消歧加 `--prefer CH340`；不加 `--compare` 则只采集并保存 `reports/serial.log`。
+期望表里的用例**全部采到即提前结束**（通常 1–3 秒，不必等满 12 秒），采集过程每约 1 秒打印一次进度；有缺项时照旧读满时长，
 缺项交给 `compare` 判 `MISSING`，不会被提前结束掩盖。
+`python -m pincontract doctor` 可从仓库根或任意子目录直接运行（自动定位知识库），网页第 1 节也提供「环境自检」按钮。
 
 **换网表后要重烧固件？一条命令拼好 Arduino sketch**（自动排除带 `main()` 的 `main_selftest.c`，默认不覆盖非空目录）：
 
@@ -147,7 +148,7 @@ python -m pincontract sketch --firmware ../../build_esp_fixed/firmware --out ../
 ```
 
 串口选择规则：只有恰好一个 USB 串口（CH340 / CP210x / FTDI / PL2303 等桥接芯片优先）才自动选口；
-多个 USB 串口时按优先级列出候选并要求 `--port`，主板 `COM1` 永不参与自动选择。
+多个 USB 串口时按优先级列出候选并要求 `--port`（知道桥接芯片可用 `--prefer CH340` 自动消歧），主板 `COM1` 永不参与自动选择。
 
 **故障注入是必要证据**：把样例换成 `esp8266_defect` 应命中 **ERROR 2**
 （`U1.6/TOUT` 接 5V、`U1.13/GPIO15` 启动脚被占）。只证明能抓错不够，还要证明不乱叫。

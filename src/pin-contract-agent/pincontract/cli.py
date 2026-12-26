@@ -420,10 +420,11 @@ def cmd_compare(args) -> int:
 def cmd_capture(args) -> int:
     """从串口读实测观测；可选择直接与期望表比对。"""
     port = args.port
+    prefer = getattr(args, "prefer", None)
     if port:
         print(f"使用指定串口：{port}")
     else:
-        port, detail = pick_serial_port()
+        port, detail = pick_serial_port(prefer_bridge=prefer)
         if not port:
             print(f"[错误] {detail}", file=sys.stderr)
             return 2
@@ -439,8 +440,24 @@ def cmd_capture(args) -> int:
             stop_ids = ids or None
         except (OSError, ValueError, AttributeError):
             stop_ids = None
-    print(f"采集 {port} @ {args.baud}，持续 {secs:g} 秒（板子会被自动复位；加 --no-reset 可关闭）…")
-    cap = capture_serial(port, int(args.baud), secs, reset=not args.no_reset, stop_ids=stop_ids)
+    reset = not args.no_reset
+    print(f"采集 {port} @ {args.baud}，上限 {secs:g} 秒"
+          f"（{'板子会被自动复位；加 --no-reset 可关闭' if reset else '不自动复位板子'}）…")
+
+    last_shown: tuple[int, int] | None = None
+
+    def _progress(info: dict) -> None:
+        nonlocal last_shown
+        cur = (info["observations"], info["seen"])
+        if last_shown is not None and cur == last_shown and info["elapsed"] < 3.0:
+            return
+        last_shown = cur
+        goal = f"/{info['wanted']}" if info["wanted"] else ""
+        print(f"  进度 {info['elapsed']:4.1f}s：有效观测 {info['observations']}{goal} 条，"
+              f"原始 {info['lines']} 行")
+
+    cap = capture_serial(port, int(args.baud), secs, reset=reset, stop_ids=stop_ids,
+                         progress=_progress)
     if cap.get("error"):
         print(f"[错误] {cap['error']}", file=sys.stderr)
         return 1
@@ -515,7 +532,10 @@ def cmd_doctor(args) -> int:
     """环境与基线自检（只读）：一条命令说清缺什么、怎么补。"""
     from .doctor import render_doctor, run_doctor
 
-    result = run_doctor(Path.cwd(), jenkins_url=(args.jenkins_url or None))
+    result = run_doctor(
+        Path(args.base) if getattr(args, "base", None) else None,
+        jenkins_url=(args.jenkins_url or None),
+    )
     if getattr(args, "json", False):
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
@@ -743,6 +763,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     cp = sp.add_parser("capture", help="采集串口实测（自动选唯一 USB 串口，可 --compare 直接比对）")
     cp.add_argument("--port", help="串口，如 COM5；省略则自动选唯一的 USB 串口")
+    cp.add_argument("--prefer", help="多 USB 串口时按桥接芯片消歧，如 CH340 / CH9102 / CP210x / FT232 / PL2303")
     cp.add_argument("--baud", type=int, default=115200, help="波特率（默认 115200）")
     cp.add_argument("--seconds", type=float, default=12.0,
                     help="采集时长上限秒数（默认 12；期望表全部用例都采到时会提前结束）")
@@ -773,6 +794,7 @@ def build_parser() -> argparse.ArgumentParser:
     m.set_defaults(func=cmd_compare)
 
     d = sp.add_parser("doctor", help="环境与基线自检（只读：Python/知识库/串口/真值基线/模型配置/Jenkins）")
+    d.add_argument("--base", help="项目根目录；省略则从当前目录向上自动定位")
     d.add_argument("--json", action="store_true", help="以 JSON 输出，便于 CI / 脚本读取")
     d.add_argument("--jenkins-url", default="http://127.0.0.1:8080",
                    help="Jenkins 地址；传空串跳过该项检查")

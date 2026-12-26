@@ -133,7 +133,7 @@
 <main>
 
 <section class="card" id="s1">
-  <h2>1. 运行校验流水线</h2>
+  <h2>1. 运行校验流水线 <button id="doctorBtn" class="ghost mini" style="float:right" title="只读体检：缺什么、怎么补，不修改真值">环境自检</button></h2>
   <p class="sub">冻结网表 → 静态校验 → 生成契约 → 生成自检固件。真值只来自网表 + 签核 + 知识库。</p>
   <div class="row">
     <div><label>样例板</label><select id="sample" style="min-width:260px"></select></div>
@@ -142,6 +142,7 @@
     <button id="runBtn">运行</button>
   </div>
   <div id="sampInfo" class="hint" style="margin-top:6px"></div>
+  <div id="doctorResult"></div>
   <div id="runMsg"></div>
   <div id="runResult"></div>
 </section>
@@ -625,6 +626,25 @@ $("testLlm").onclick = async () => {
 };
 
 /* ---------------------------------------------------------------- 流水线与比对 */
+$("doctorBtn").onclick = async () => {
+  const btn = $("doctorBtn");
+  btn.disabled = true;
+  msg("doctorResult", "正在只读自检（Python / 知识库 / 串口 / 真值基线 / 模型配置 / Jenkins）…", "busy");
+  try {
+    const d = await api("/api/doctor");
+    const cls = lvl => lvl === "OK" ? "ok" : (lvl === "MISS" ? "err" : "warn");
+    const rows = (d.checks || []).map(c =>
+      "<div style='margin:3px 0'><span class='tag " + cls(c.level) + "'>" + esc(c.level) +
+      "</span> <b>" + esc(c.name) + "</b>：" + esc(c.detail) +
+      (c.hint ? "<br><span class='hint'>→ " + esc(c.hint) + "</span>" : "") + "</div>"
+    ).join("");
+    const verdict = String(d.rendered || "").trim().split("\n").pop() || "";
+    $("doctorResult").innerHTML = "<div style='margin-top:8px'>" + rows + "</div>" +
+      (verdict ? "<div class='hint' style='margin-top:6px'>" + esc(verdict) + "</div>" : "");
+  } catch (e) { msg("doctorResult", e.message, "err"); }
+  finally { btn.disabled = false; }
+};
+
 $("runBtn").onclick = async () => {
   $("runBtn").disabled = true;
   msg("runMsg", "运行中…", "busy");

@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -1176,6 +1177,137 @@ def test_webgui_status_exposes_sample_readiness_and_reset() -> None:
     print("  T30 通过：样例就绪标记、串口详情、reset 透传与缺项原因提示")
 
 
+def test_doctor_finds_project_base_and_prefers_bridge() -> None:
+    """T31：doctor 从任意子目录向上定位真值基线；多 USB 串口可按桥接芯片消歧。"""
+    from types import SimpleNamespace
+
+    from pincontract import cli
+    from pincontract.doctor import find_project_base
+    from pincontract.serial_capture import pick_serial_port
+
+    def port(dev, desc, vid=None, pid=None):
+        return SimpleNamespace(device=dev, description=desc, vid=vid, pid=pid)
+
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        (base / "data").mkdir()
+        (base / "data" / "device_library.json").write_text("{}", encoding="utf-8")
+        (base / "data" / "mcu_af_table.json").write_text("{}", encoding="utf-8")
+        sub = base / "a" / "b" / "c"
+        sub.mkdir(parents=True)
+        assert find_project_base(sub) == base.resolve(), find_project_base(sub)
+
+    # 从知识库子目录或仓库根跑 CLI doctor，都应定位到同一项目根并报知识库 OK
+    for cwd in (ROOT / "data", ROOT.parent.parent):
+        r = subprocess.run(
+            [sys.executable, "-m", "pincontract", "doctor", "--json", "--jenkins-url", ""],
+            cwd=cwd, capture_output=True, text=True, timeout=30,
+            env={**os.environ, "PYTHONPATH": str(ROOT)},
+        )
+        assert r.returncode == 0, r.stdout + r.stderr
+        out = json.loads(r.stdout)
+        assert Path(out["base"]).resolve() == ROOT.resolve(), (cwd, out["base"])
+        kb = [c for c in out["checks"] if c["name"] == "器件知识库"]
+        assert kb and kb[0]["level"] == "OK", (cwd, kb)
+
+    # 两个 USB 串口：默认不猜；--prefer CH340（大小写不敏感）唯一命中才自动选
+    ports = [
+        port("COM1", "通信端口"),
+        port("COM3", "USB-SERIAL CH340", 0x1A86, 0x7523),
+        port("COM9", "CP210x USB to UART", 0x10C4, 0xEA60),
+    ]
+    p0, d0 = pick_serial_port(ports)
+    assert p0 is None and "--prefer" in d0, (p0, d0)
+    p1, d1 = pick_serial_port(ports, prefer_bridge="ch340")
+    assert p1 == "COM3" and "按 CH340 筛选" in d1, (p1, d1)
+    p2, d2 = pick_serial_port(ports, prefer_bridge="CP210x")
+    assert p2 == "COM9", (p2, d2)
+    p3, d3 = pick_serial_port(ports, prefer_bridge="PL2303")
+    assert p3 is None and "未发现 PL2303" in d3, (p3, d3)
+    assert cli.build_parser().parse_args(["capture", "--prefer", "CH340"]).prefer == "CH340"
+    print("  T31 通过：doctor 自动定位项目根；多串口按桥接芯片消歧且不猜")
+
+
+def test_capture_progress_and_webgui_doctor() -> None:
+    """T32：采集进度回调可用且异常不中断；T33：网页环境自检只读并带渲染文本。"""
+    from pincontract import serial_capture as sc
+
+    payload = [
+        b'{"event":"boot"}',
+        b'{"id":"D1.1","verdict":"PASS"}',
+        b'{"id":"U1.6","verdict":"PASS"}',
+        b'{"id":"U1.13","verdict":"PASS"}',
+    ]
+
+    class FakeSer:
+        def __init__(self, data):
+            self.data = list(data)
+            self.i = 0
+            self.dtr = False
+            self.rts = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def reset_input_buffer(self):
+            pass
+
+        def readline(self):
+            if self.i >= len(self.data):
+                return b""
+            v = self.data[self.i]
+            self.i += 1
+            return v
+
+    class Clock:
+        def __init__(self):
+            self.t = 0.0
+
+        def __call__(self):
+            self.t += 0.3
+            return self.t
+
+    events = []
+
+    def bad_progress(info):
+        events.append(dict(info))
+        raise RuntimeError("UI 报错不该影响串口采集")
+
+    cap = sc.capture_serial(
+        "COM9", 115200, 5.0, reader_factory=lambda p, b: FakeSer(payload),
+        stop_ids={"D1.1", "U1.6", "U1.13"}, sleep_fn=lambda s: None,
+        now_fn=Clock(), progress=bad_progress,
+    )
+    assert cap["stopped_early"] is True and cap["observations"] == 3, cap
+    assert events and events[-1]["seen"] == 3 and events[-1]["wanted"] == 3, events
+    assert events[-1]["observations"] == 3, events
+    print("  T32 通过：采集进度回调完整上报，回调异常不中断采集")
+
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("pca_webgui_server2", ROOT / "webgui" / "server.py")
+    srv = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(srv)
+
+    real = srv.doctor_status(want_jenkins=False)
+    assert real["rendered"].startswith("环境自检") and real["checks"], real
+    assert real["ok"] == (real["counts"]["MISS"] == 0), real
+    fake = {"version": "0.1", "base": "/tmp", "checks": [
+        {"level": "MISS", "name": "期望表", "detail": "基线过期", "hint": "重跑 firmware"},
+    ], "counts": {"OK": 0, "WARN": 0, "MISS": 1}, "ok": False}
+    with patch.object(srv, "run_doctor", return_value=fake) as m:
+        got = srv.doctor_status(want_jenkins=True)
+    assert m.call_args.kwargs["jenkins_url"], m.call_args
+    assert "结论" in got["rendered"] and "基线过期" in got["rendered"], got
+    with patch.object(srv, "run_doctor", return_value=fake) as m:
+        srv.doctor_status(want_jenkins=False)
+    assert m.call_args.kwargs["jenkins_url"] is None, m.call_args
+    print("  T33 通过：网页环境自检只读、可跳过 Jenkins，输出分级与结论")
+
+
 # ---------------------------------------------------------------- runner
 
 def main() -> int:
@@ -1212,6 +1344,8 @@ def main() -> int:
         test_sketch_command_assembles_without_overwrite,
         test_mock_fault_injection_fails_any_board,
         test_webgui_status_exposes_sample_readiness_and_reset,
+        test_doctor_finds_project_base_and_prefers_bridge,
+        test_capture_progress_and_webgui_doctor,
     ]
     failed = 0
     print(f"运行 {len(tests)} 个测试案例\n")
